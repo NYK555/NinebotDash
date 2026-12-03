@@ -96,12 +96,15 @@ public func drawAmapNavigationTheme(canvas: DashCanvas, powerFX: PowerFXState, r
 
         // Cruise speed ring: full track plus a live arc that fills with speed.
         let ringR = dMin(hero.width * 0.46, hero.height * 0.62)
+        let liveSweep = 270.0 * dMax(ctx.fx.speedFrac, 0.04)
         canvas.drawArc(cx: hero.midX, cy: hero.midY, radius: ringR, startDeg: 135.0, endDeg: 405.0, color: withAlpha(pal.trackFill, 0.85), lineWidth: mLine(m, 6.0), cap: DashLineCap.round)
-        canvas.drawArc(cx: hero.midX, cy: hero.midY, radius: ringR, startDeg: 135.0, endDeg: 135.0 + 270.0 * ctx.fx.speedFrac, color: withAlpha(pal.accentPrimary, 0.92), lineWidth: mLine(m, 6.0), cap: DashLineCap.round)
+        canvas.drawArc(cx: hero.midX, cy: hero.midY, radius: ringR, startDeg: 135.0, endDeg: 135.0 + liveSweep, color: withAlpha(pal.accentPrimary, 0.92), lineWidth: mLine(m, 6.0), cap: DashLineCap.round)
 
-        // Horizon divider separating the hero from the lower readout band.
+        // Faint map grid behind the hero so the cruise view reads as a map cockpit.
         let dividerY = hero.maxY - mHy(m, 6.0)
-        canvas.drawLine(x1: sp.leftInset + mWx(m, 10.0), y1: dividerY, x2: sp.width - sp.rightInset - mWx(m, 10.0), y2: dividerY, color: withAlpha(pal.accentPrimary, 0.22), width: mLine(m, 1.0), cap: DashLineCap.round)
+        let gridTop = hero.minY + hero.height * 0.34
+        canvas.drawLine(x1: hero.minX + mWx(m, 8.0), y1: gridTop, x2: hero.maxX - mWx(m, 8.0), y2: gridTop, color: withAlpha(pal.surfaceStroke, 0.35), width: mLine(m, 1.0), cap: DashLineCap.butt)
+        canvas.drawLine(x1: hero.midX, y1: hero.minY + mHy(m, 12.0), x2: hero.midX, y2: dividerY - mHy(m, 8.0), color: withAlpha(pal.surfaceStroke, 0.28), width: mLine(m, 1.0), cap: DashLineCap.butt)
 
         // Heading readout (top-left of hero)
         let deg = iMax(0, roundInt(ctx.s.headingDegrees)) % 360
