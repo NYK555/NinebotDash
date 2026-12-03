@@ -3499,7 +3499,15 @@ class DashboardRuntime private constructor(private val appContext: Context) {
         }
     }
 
+    private fun restoreThemeAfterNavigation() {
+        if (_uiState.value.selectedTheme == DashboardTheme.AMAP_NAV) {
+            themeBeforeNavigation?.let { selectTheme(it) }
+        }
+        themeBeforeNavigation = null
+    }
+
     fun stopNavigation() {
+        navigationVoiceCoach.stop()
         navSessionId.incrementAndGet()
         navRouteRequestId.incrementAndGet()
         activeRouteFuture?.cancel(true)
@@ -3517,11 +3525,13 @@ class DashboardRuntime private constructor(private val appContext: Context) {
                 navInfoMessage = null
             )
         }
+        restoreThemeAfterNavigation()
         appendLog("已结束高德骑行导航", "NAV")
     }
 
     private fun stopNavigationOnArrival(destinationName: String, expectedSessionId: Long) {
         val label = if (destinationName.isEmpty()) "目的地" else "「$destinationName」"
+        navigationVoiceCoach.stop()
         appendLog("已到达终点$label，已自动停止导航", "NAV")
         if (!navSessionId.compareAndSet(expectedSessionId, expectedSessionId + 1L)) {
             return
@@ -3541,6 +3551,7 @@ class DashboardRuntime private constructor(private val appContext: Context) {
                 navInfoMessage = "已到达$label，导航已自动结束"
             )
         }
+        restoreThemeAfterNavigation()
     }
 
     fun clearRecentNavDestinations() {
