@@ -3159,7 +3159,15 @@ final class DashboardController: ObservableObject {
         }
     }
 
+    private func restoreThemeAfterNavigation() {
+        if selectedTheme == .amapNav {
+            if let previous = themeBeforeNavigation { selectedTheme = previous }
+        }
+        themeBeforeNavigation = nil
+    }
+
     func stopNavigation() {
+        navigationVoiceCoach.stop()
         navSessionID &+= 1
         navRouteRequestID &+= 1
         activeRouteTask?.cancel()
@@ -3172,11 +3180,13 @@ final class DashboardController: ObservableObject {
         isPlanningNavRoute = false
         isReroutingInFlight = false
         navInfoMessage = nil
+        restoreThemeAfterNavigation()
         appendLog("已结束高德骑行导航", category: "NAV")
     }
 
     private func handleNavigationArrived(destinationName: String) {
         let label = destinationName.isEmpty ? "目的地" : "「\(destinationName)」"
+        navigationVoiceCoach.stop()
         appendLog("已到达终点\(label)，已自动停止导航", category: "NAV")
         // Do not clobber a brand-new route planning session started before this MainActor task ran.
         guard navEngine.currentStatus == .idle && navEngine.currentRoute == nil && !isPlanningNavRoute else {
@@ -3193,6 +3203,7 @@ final class DashboardController: ObservableObject {
         isPlanningNavRoute = false
         isReroutingInFlight = false
         navInfoMessage = "已到达\(label)，导航已自动结束"
+        restoreThemeAfterNavigation()
     }
 
     func clearRecentNavDestinations() {
