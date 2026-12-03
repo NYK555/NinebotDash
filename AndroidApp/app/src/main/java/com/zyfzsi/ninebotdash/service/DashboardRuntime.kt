@@ -396,6 +396,7 @@ class DashboardRuntime private constructor(private val appContext: Context) {
         connectionOpener = { url -> AndroidDarkMapTileManager.openInternetConnection(appContext, url) }
     )
     private val navEngine = CyclingNavigationEngine()
+    private val navigationVoiceCoach = NavigationVoiceCoach(appContext)
     private val weatherExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "NinebotDash-Weather").apply { isDaemon = true }
     }
@@ -2178,6 +2179,14 @@ class DashboardRuntime private constructor(private val appContext: Context) {
                 fixUptime = liveCoord?.fixUptimeSec,
                 simpleMode = state.navSimpleModeEnabled
             )
+            navigationVoiceCoach.onNavigationUpdate(
+                status = navOut.hudState.status.name,
+                maneuver = navOut.hudState.maneuver.name,
+                instruction = navOut.hudState.instructionText,
+                nextTurnDistanceMeters = navOut.hudState.nextTurnDistanceMeters,
+                destinationName = navOut.hudState.destinationName,
+                nowMs = System.currentTimeMillis()
+            )
             if (navOut.hudState.status == NavigationStatus.ARRIVED) {
                 val arrivedDestination = navOut.hudState.destinationName
                 val travelMode = navOut.hudState.travelMode
@@ -3446,6 +3455,7 @@ class DashboardRuntime private constructor(private val appContext: Context) {
                     return@submit
                 }
                 navEngine.startRoute(route, uptimeSec(), isReroute = false)
+                navigationVoiceCoach.start()
                 recordRecentDestination(poi)
                 _uiState.update {
                     it.copy(
