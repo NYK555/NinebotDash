@@ -142,7 +142,7 @@ fun drawAmapNavigationTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveF
                 val px = plot.x + plot.width * (toDouble(i) / toDouble(n - 1))
                 val v = dClamp(hist[i] / maxV, 0.0, 1.0)
                 val py = plot.maxY - plot.height * v
-                if i == 0 { path.moveTo(px, py) } else { path.lineTo(px, py) }
+                if (i == 0) { path.moveTo(px, py) } else { path.lineTo(px, py) }
             }
             canvas.strokePath(path = path, color = pal.accentPrimary, lineWidth = mLine(m, 2.0), cap = DashLineCap.ROUND, join = DashLineJoin.ROUND, dash = null)
         }
