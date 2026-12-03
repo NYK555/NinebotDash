@@ -94,11 +94,18 @@ public func drawAmapNavigationTheme(canvas: DashCanvas, powerFX: PowerFXState, r
             outerColor: rgba(0.0, 0.0, 0.0, 0.0)
         )
 
-        // Hero clock + speed
-        canvas.drawText(text: snapshotClockText(ctx.s), x: hero.midX, y: hero.minY + mHy(m, 28.0), size: mSp(m, 20.0), weight: DashFontWeight.heavy, color: pal.textSecondary, align: DashTextAlign.center, monoDigits: true)
-        let speedPt = dMin(mSp(m, speed >= 100 ? 120.0 : 150.0), hero.width * 0.42)
+        // Heading readout (top-left of hero)
+        let deg = iMax(0, roundInt(ctx.s.headingDegrees)) % 360
+        canvas.drawText(text: ctx.s.compassLabel, x: hero.minX + mWx(m, 10.0), y: hero.minY + mHy(m, 14.0), size: mSp(m, 15.0), weight: DashFontWeight.bold, color: pal.textSecondary, align: DashTextAlign.left)
+        canvas.drawText(text: "\(deg)°", x: hero.minX + mWx(m, 10.0), y: hero.minY + mHy(m, 38.0), size: mSp(m, 19.0), weight: DashFontWeight.heavy, color: pal.textPrimary, align: DashTextAlign.left, monoDigits: true)
+
+        // Clock (top-right of hero)
+        canvas.drawText(text: snapshotClockText(ctx.s), x: hero.maxX - mWx(m, 10.0), y: hero.minY + mHy(m, 16.0), size: mSp(m, 18.0), weight: DashFontWeight.heavy, color: pal.textSecondary, align: DashTextAlign.right, monoDigits: true)
+
+        // Hero speed
+        let speedPt = dMin(mSp(m, speed >= 100 ? 116.0 : 146.0), hero.width * 0.40)
         canvas.drawText(text: "\(speed)", x: hero.midX, y: hero.midY, size: speedPt, weight: DashFontWeight.heavy, color: pal.textPrimary, align: DashTextAlign.center, monoDigits: true, glowColor: pal.accentPrimary)
-        canvas.drawText(text: "km/h", x: hero.midX, y: hero.maxY - mHy(m, 12.0), size: mSp(m, 15.0), weight: DashFontWeight.bold, color: pal.accentPrimary, align: DashTextAlign.center)
+        canvas.drawText(text: "km/h", x: hero.midX, y: hero.maxY - mHy(m, 14.0), size: mSp(m, 15.0), weight: DashFontWeight.bold, color: pal.accentPrimary, align: DashTextAlign.center)
 
         // Load readout (power / G)
         drawSharedLoadReadoutWidget(canvas: canvas, slot: stage.midLoadSlot, ctx: ctx, pal: pal, skew: 0.0, showSubtitle: true)
@@ -126,24 +133,39 @@ public func drawAmapNavigationTheme(canvas: DashCanvas, powerFX: PowerFXState, r
             ctx: ctx, pal: pal, showFrame: false
         )
 
-        // Right lower: battery / range / voltage
-        let batSlot = resolveMetricSlot(blePrimary: MetricKind.vehicleBattery, gpsFallback: MetricKind.phoneBattery, ctx: ctx, pal: pal)
-        let rngSlot = resolveMetricSlot(blePrimary: MetricKind.vehicleRange, gpsFallback: MetricKind.avgSpeed, ctx: ctx, pal: pal)
+        // Right lower: range (with GPS avg-speed fallback) + voltage, NOT phone-battery fallback
+        let rngSlot = formatSingleMetric(kind: MetricKind.vehicleRange, ctx: ctx, pal: pal)
         let rightR = stage.lowerRightSlot.rect
-        let bAnchorX = rightR.maxX - rightR.width * 0.42
-        let bDisplay = batSlot.unit.isEmpty ? batSlot.value : "\(batSlot.value)\(batSlot.unit)"
-        canvas.drawText(text: batSlot.label, x: bAnchorX, y: labelY, size: mSp(m, 12.5), weight: DashFontWeight.bold, color: pal.textMuted, align: DashTextAlign.right)
-        canvas.drawText(text: bDisplay, x: bAnchorX, y: valueY, size: mSp(m, 24.0), weight: DashFontWeight.heavy, color: batSlot.color, align: DashTextAlign.right, monoDigits: true)
+        let bLabelX = rightR.maxX - rightR.width * 0.42
+        let bDisplay = rngSlot.unit.isEmpty ? rngSlot.value : "\(rngSlot.value)\(rngSlot.unit)"
+        canvas.drawText(text: rngSlot.label, x: bLabelX, y: labelY, size: mSp(m, 12.5), weight: DashFontWeight.bold, color: pal.textMuted, align: DashTextAlign.left)
+        canvas.drawText(text: bDisplay, x: bLabelX, y: valueY, size: mSp(m, 24.0), weight: DashFontWeight.heavy, color: rngSlot.color, align: DashTextAlign.left, monoDigits: true)
+        canvas.drawText(text: rngSlot.unit, x: bLabelX, y: unitY, size: mSp(m, 12.0), weight: DashFontWeight.bold, color: pal.textMuted, align: DashTextAlign.left)
 
+        // Battery % + voltage (right-aligned)
         let rAnchorX = rightR.maxX
-        canvas.drawText(text: rngSlot.label, x: rAnchorX, y: labelY, size: mSp(m, 12.5), weight: DashFontWeight.bold, color: pal.textMuted, align: DashTextAlign.right)
-        let rngDisplay = rngSlot.unit.isEmpty ? rngSlot.value : "\(rngSlot.value)\(rngSlot.unit)"
-        canvas.drawText(text: rngDisplay, x: rAnchorX, y: valueY, size: mSp(m, 24.0), weight: DashFontWeight.heavy, color: rngSlot.color, align: DashTextAlign.right, monoDigits: true)
-        canvas.drawText(text: rngSlot.unit, x: rAnchorX, y: unitY, size: mSp(m, 12.0), weight: DashFontWeight.bold, color: pal.textMuted, align: DashTextAlign.right)
-
-        // Voltage line
+        canvas.drawText(text: ctx.battery.percentText, x: rAnchorX, y: labelY, size: mSp(m, 12.5), weight: DashFontWeight.bold, color: pal.textMuted, align: DashTextAlign.right)
         if let vt = ctx.battery.voltageText {
-            canvas.drawText(text: vt, x: bAnchorX, y: unitY, size: mSp(m, 14.0), weight: DashFontWeight.bold, color: pal.textSecondary, align: DashTextAlign.right, monoDigits: true)
+            canvas.drawText(text: vt, x: rAnchorX, y: valueY, size: mSp(m, 22.0), weight: DashFontWeight.heavy, color: pal.textSecondary, align: DashTextAlign.right, monoDigits: true)
+        }
+
+        // Speed history trace
+        let plot = DashRect(x: bLabelX, y: unitY + mHy(m, 2.0), width: rightR.maxX - bLabelX, height: mHy(m, 16.0))
+        let frame = DashPath()
+        frame.addRect(plot)
+        canvas.strokePath(path: frame, color: withAlpha(pal.textMuted, 0.45), lineWidth: mLine(m, 1.0), cap: DashLineCap.round, join: DashLineJoin.round, dash: nil)
+        let hist = ctx.s.speedHistory
+        if hist.count >= 2 {
+            let n = hist.count
+            let maxV = dMax(1.0, ctx.s.maxSpeedKmh)
+            let path = DashPath()
+            for i in 0..<n {
+                let px = plot.x + plot.width * (toDouble(i) / toDouble(n - 1))
+                let v = dClamp(hist[i] / maxV, 0.0, 1.0)
+                let py = plot.maxY - plot.height * v
+                if i == 0 { path.moveTo(px, py) } else { path.lineTo(px, py) }
+            }
+            canvas.strokePath(path: path, color: pal.accentPrimary, lineWidth: mLine(m, 2.0), cap: DashLineCap.round, join: DashLineJoin.round, dash: nil)
         }
 
         // Source indicator dot
