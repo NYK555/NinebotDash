@@ -110,7 +110,6 @@ private final class RenderPipeline {
     private let smartBMSClient: SmartBMSBLEClient
     private let bleTransport: CoreBluetoothTransport
     private let navEngine: CyclingNavigationEngine
-    private var themeBeforeNavigation: DashboardTheme?
     private let navigationVoiceCoach = NavigationVoiceCoach()
     private let tileProcessor: DarkMapTileProcessor
     /// Amap weather + rain alert (Spec §5.2); reuses the rider's navigation Amap Key.
@@ -277,6 +276,20 @@ private final class RenderPipeline {
     func resetFrameGate() {
         queue.async { [weak self] in
             self?.frameGate.reset()
+        }
+    }
+
+    /// Starts turn-by-turn voice guidance from the render loop's TTS coach.
+    func startVoiceGuidance() {
+        queue.async { [weak self] in
+            self?.navigationVoiceCoach.start()
+        }
+    }
+
+    /// Stops turn-by-turn voice guidance and releases the audio session.
+    func stopVoiceGuidance() {
+        queue.async { [weak self] in
+            self?.navigationVoiceCoach.stop()
         }
     }
 
@@ -784,6 +797,8 @@ private final class RenderPipeline {
 
 @MainActor
 final class DashboardController: ObservableObject {
+    private var themeBeforeNavigation: DashboardTheme?
+
     @Published var selectedTheme: DashboardTheme = .cyberSport {
         didSet {
             UserDefaults.standard.set(selectedTheme.rawValue, forKey: "nd_theme")
@@ -3107,7 +3122,7 @@ final class DashboardController: ObservableObject {
         if autoSwitchTheme {
             if !selectedTheme.capabilities.supportsNavigation {
                 if themeBeforeNavigation == nil { themeBeforeNavigation = selectedTheme }
-                selectedTheme = .amapNav
+                selectedTheme = .amapNavigation
             }
             if isDemoMode {
                 isDemoMode = false
@@ -3130,7 +3145,7 @@ final class DashboardController: ObservableObject {
                       !self.storedAmapKey.isEmpty,
                       !self.isDemoMode else { return }
                 navEngine.startRoute(route, at: ProcessInfo.processInfo.systemUptime, isReroute: false)
-                navigationVoiceCoach.start()
+                pipeline.startVoiceGuidance()
                 recordRecentDestination(poi)
                 isPlanningNavRoute = false
                 navSearchResults = []
@@ -3159,20 +3174,13 @@ final class DashboardController: ObservableObject {
         }
     }
 
-    private func restoreThemeAfterNavigation() {
-        if selectedTheme == .amapNav {
-            if let previous = themeBeforeNavigation { selectedTheme = previous }
-        }
-        themeBeforeNavigation = nil
-    }
-
     func stopNavigation() {
-        navigationVoiceCoach.stop()
         navSessionID &+= 1
         navRouteRequestID &+= 1
         activeRouteTask?.cancel()
         activeRouteTask = nil
         activeDestinationPOI = nil
+        pipeline.stopVoiceGuidance()
         navEngine.stopNavigation()
         tileProcessor.clearCache()
         pipeline.resetFrameGate()
@@ -3180,13 +3188,15 @@ final class DashboardController: ObservableObject {
         isPlanningNavRoute = false
         isReroutingInFlight = false
         navInfoMessage = nil
-        restoreThemeAfterNavigation()
+        if let previousTheme = themeBeforeNavigation, !selectedTheme.capabilities.supportsNavigation {
+            selectedTheme = previousTheme
+        }
+        themeBeforeNavigation = nil
         appendLog("已结束高德骑行导航", category: "NAV")
     }
 
     private func handleNavigationArrived(destinationName: String) {
         let label = destinationName.isEmpty ? "目的地" : "「\(destinationName)」"
-        navigationVoiceCoach.stop()
         appendLog("已到达终点\(label)，已自动停止导航", category: "NAV")
         // Do not clobber a brand-new route planning session started before this MainActor task ran.
         guard navEngine.currentStatus == .idle && navEngine.currentRoute == nil && !isPlanningNavRoute else {
@@ -3197,13 +3207,17 @@ final class DashboardController: ObservableObject {
         activeRouteTask?.cancel()
         activeRouteTask = nil
         activeDestinationPOI = nil
+        pipeline.stopVoiceGuidance()
         tileProcessor.clearCache()
         pipeline.resetFrameGate()
         navHUDState = NavigationHUDState(travelMode: navTravelMode)
         isPlanningNavRoute = false
         isReroutingInFlight = false
         navInfoMessage = "已到达\(label)，导航已自动结束"
-        restoreThemeAfterNavigation()
+        if let previousTheme = themeBeforeNavigation, !selectedTheme.capabilities.supportsNavigation {
+            selectedTheme = previousTheme
+        }
+        themeBeforeNavigation = nil
     }
 
     func clearRecentNavDestinations() {
@@ -3243,7 +3257,7 @@ final class DashboardController: ObservableObject {
                       !self.isDemoMode,
                       self.navEngine.currentRoute != nil else { return }
                 navEngine.startRoute(route, at: ProcessInfo.processInfo.systemUptime, isReroute: true)
-                navigationVoiceCoach.start()
+                pipeline.startVoiceGuidance()
                 isReroutingInFlight = false
                 appendLog(String(format: "偏航重算成功：新距离=%.0fm", route.totalDistanceMeters), category: "NAV")
             } catch is CancellationError {
