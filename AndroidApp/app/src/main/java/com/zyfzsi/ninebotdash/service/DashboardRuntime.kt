@@ -397,6 +397,7 @@ class DashboardRuntime private constructor(private val appContext: Context) {
     )
     private val navEngine = CyclingNavigationEngine()
     private val navigationVoiceCoach = NavigationVoiceCoach(appContext)
+    private var themeBeforeNavigation: DashboardTheme? = null
     private val weatherExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "NinebotDash-Weather").apply { isDaemon = true }
     }
@@ -3437,7 +3438,8 @@ class DashboardRuntime private constructor(private val appContext: Context) {
         }
         if (autoSwitchTheme) {
             if (!_uiState.value.selectedTheme.capabilities.supportsNavigation) {
-                selectTheme(DashboardTheme.NAV_HUD)
+                if (themeBeforeNavigation == null) themeBeforeNavigation = _uiState.value.selectedTheme
+                selectTheme(DashboardTheme.AMAP_NAV)
             }
             if (_uiState.value.isDemoMode) {
                 setDemoMode(false)
