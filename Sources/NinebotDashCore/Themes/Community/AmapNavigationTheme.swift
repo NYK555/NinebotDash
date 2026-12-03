@@ -163,7 +163,7 @@ public func drawAmapNavigationTheme(canvas: DashCanvas, powerFX: PowerFXState, r
                 let px = plot.x + plot.width * (toDouble(i) / toDouble(n - 1))
                 let v = dClamp(hist[i] / maxV, 0.0, 1.0)
                 let py = plot.maxY - plot.height * v
-                if i == 0 { path.moveTo(px, py) } else { path.lineTo(px, py) }
+                if (i == 0) { path.moveTo(px, py) } else { path.lineTo(px, py) }
             }
             canvas.strokePath(path: path, color: pal.accentPrimary, lineWidth: mLine(m, 2.0), cap: DashLineCap.round, join: DashLineJoin.round, dash: nil)
         }
