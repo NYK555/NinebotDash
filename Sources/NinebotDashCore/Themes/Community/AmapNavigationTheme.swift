@@ -108,7 +108,7 @@ public func drawAmapNavigationTheme(canvas: DashCanvas, powerFX: PowerFXState, r
 
         // Gauge tick marks around the cruise speed ring (12 cardinal ticks).
         for tick in 0..<12 {
-            let angle = (Double(tick) * 30.0 - 90.0) * 0.017453292519943295
+            let angle = (toDouble(tick) * 30.0 - 90.0) * 0.017453292519943295
             let inner = ringR + mPx(m, 8.0)
             let outer = ringR + mPx(m, tick % 3 == 0 ? 16.0 : 12.0)
             canvas.drawLine(
