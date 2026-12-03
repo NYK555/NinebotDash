@@ -89,7 +89,7 @@ fun drawAmapNavigationTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveF
 
         // Gauge tick marks around the cruise speed ring (12 cardinal ticks).
         for (tick in 0 until 12) {
-            val angle = (Double(tick) * 30.0 - 90.0) * 0.017453292519943295
+            val angle = (toDouble(tick) * 30.0 - 90.0) * 0.017453292519943295
             val inner = ringR + mPx(m, 8.0)
             val outer = ringR + mPx(m,if (tick % 3 == 0) 16.0 else 12.0)
             canvas.drawLine( x1 = hero.midX + dCos(angle) * inner, y1 = hero.midY + dSin(angle) * inner, x2 = hero.midX + dCos(angle) * outer, y2 = hero.midY + dSin(angle) * outer, color = withAlpha(pal.textMuted,if (tick % 3 == 0) 0.85 else 0.5), width = mLine(m,if (tick % 3 == 0) 2.0 else 1.2), cap = DashLineCap.ROUND )
