@@ -1,0 +1,90 @@
+// Copyright (c) 2026 YKN-hub
+// SPDX-License-Identifier: GPL-3.0-only
+// Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
+
+import Foundation
+
+// @ninebot-theme
+// id: fullnav
+// swiftCase: fullNav
+// kotlinCase: FULL_NAV
+// tier: community
+// order: 1100
+// name: 全屏领航
+// shortTag: 全屏地图导航
+// subtitle: 高德地图全屏铺满 · 悬浮大车速 · 转向箭头优先
+// description: 骑行导航全屏地图座舱：高德暗色底图与路线覆盖工作区，原生遮挡自动避让，转向指引清晰置顶，车速和功率读数无框悬浮，支持多尺寸屏幕。
+// author: @YKN-hub
+// authorUrl: https://github.com/YKN-hub
+// appearance: dark
+// brands: all
+// screens: all
+// tags: navigation, minimal
+// entry: drawFullNavTheme
+// reactive: true
+// navigation: true
+// mapBackdrop: true
+// continuousDynamic: false
+
+private func makeFullNavPalette() -> DashThemePalette {
+    return DashThemePalette(
+        isDark: true,
+        bgPrimary: rgba(0.0, 0.0, 0.0),
+        surfaceFill: rgba(6.0, 12.0, 22.0, 0.85),
+        surfaceStroke: rgba(0.0, 224.0, 255.0, 0.35),
+        trackFill: rgba(22.0, 30.0, 44.0),
+        textPrimary: rgba(248.0, 251.0, 255.0),
+        textSecondary: rgba(196.0, 212.0, 230.0),
+        textMuted: rgba(146.0, 166.0, 192.0),
+        accentPrimary: rgba(0.0, 224.0, 255.0),
+        accentSecondary: rgba(120.0, 246.0, 255.0),
+        accentWarn: rgba(255.0, 186.0, 56.0),
+        accentDanger: rgba(255.0, 44.0, 82.0),
+        accentRegen: rgba(28.0, 236.0, 162.0)
+    )
+}
+
+public func drawFullNavTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+    let ctx = beginReactiveThemeFrame(themeKey: "fullnav", canvas: canvas, state: reactiveFX, powerFX: powerFX, s: s)
+    let pal = makeFullNavPalette()
+    let sp = ctx.screen
+    let m = ctx.metrics
+    canvas.fillRect(rect: DashRect(x: 0.0, y: 0.0, width: sp.width, height: sp.height), color: pal.bgPrimary)
+    canvas.save()
+    canvas.clipOutKeepouts()
+
+    if ctx.signals.isNavActive {
+        let work = DashRect(
+            x: sp.leftInset,
+            y: sp.topInset,
+            width: dMax(80.0, sp.width - sp.leftInset - sp.rightInset),
+            height: dMax(64.0, sp.height - sp.topInset - sp.bottomInset)
+        )
+        let fullMap = SlotPlacement(rect: work, alpha: 1.0, scale: 1.0)
+        drawNavViewportWidget(canvas: canvas, slot: fullMap, slideOffsetX: 0.0, ctx: ctx, pal: pal, frameStyle: NavFrameStyle.seamlessVignette)
+
+        let speed = iMax(0, roundInt(ctx.s.speedKmh))
+        let speedPt = dMin(mSp(m, speed >= 100 ? 72.0 : 88.0), work.width * 0.24)
+        let anchorX = work.maxX - mWx(m, 16.0)
+        let anchorY = work.maxY - mHy(m, 70.0)
+        canvas.drawRadialGlow(cx: anchorX, cy: anchorY, radius: mPx(m, 150.0), innerColor: rgba(0.0, 0.0, 0.0, 0.66), outerColor: rgba(0.0, 0.0, 0.0, 0.0))
+        canvas.drawText(text: "\(speed)", x: anchorX, y: anchorY, size: speedPt, weight: DashFontWeight.heavy, color: pal.textPrimary, align: DashTextAlign.right, monoDigits: true, glowColor: rgba(0.0, 0.0, 0.0, 0.90))
+        canvas.drawText(text: "km/h", x: anchorX, y: anchorY + mHy(m, 23.0), size: mSp(m, 14.0), weight: DashFontWeight.bold, color: pal.accentPrimary, align: DashTextAlign.right)
+        drawSharedLoadReadoutWidget(canvas: canvas, slot: SlotPlacement(rect: DashRect(x: work.maxX - mWx(m, 210.0), y: anchorY + mHy(m, 32.0), width: mWx(m, 190.0), height: mHy(m, 64.0)), alpha: 1.0, scale: 1.0), ctx: ctx, pal: pal, skew: 0.0, showSubtitle: false)
+    } else {
+        let stage = resolveResponsiveStage(ctx: ctx, policy: UpperLayoutPolicy.expandHeroWhenNoNav)
+        let hero = stage.upperHeroSlot.rect
+        let speed = iMax(0, roundInt(ctx.s.speedKmh))
+        canvas.drawText(text: snapshotClockText(ctx.s), x: hero.midX, y: hero.minY + mHy(m, 28.0), size: mSp(m, 20.0), weight: DashFontWeight.heavy, color: pal.textSecondary, align: DashTextAlign.center, monoDigits: true)
+        canvas.drawText(text: "\(speed)", x: hero.midX, y: hero.midY, size: dMin(mSp(m, speed >= 100 ? 120.0 : 150.0), hero.width * 0.42), weight: DashFontWeight.heavy, color: pal.textPrimary, align: DashTextAlign.center, monoDigits: true, glowColor: pal.accentPrimary)
+        canvas.drawText(text: "km/h", x: hero.midX, y: hero.maxY - mHy(m, 12.0), size: mSp(m, 15.0), weight: DashFontWeight.bold, color: pal.accentPrimary, align: DashTextAlign.center)
+        drawSharedLoadReadoutWidget(canvas: canvas, slot: stage.midLoadSlot, ctx: ctx, pal: pal, skew: 0.0, showSubtitle: true)
+        let trip = formatSingleMetric(kind: MetricKind.tripDistance, ctx: ctx, pal: pal)
+        canvas.drawText(text: "\(snapshotClockText(ctx.s))  ·  \(trip.value) \(trip.unit)", x: stage.lowerLeftSlot.rect.minX, y: stage.lowerLeftSlot.rect.midY, size: mSp(m, 18.0), weight: DashFontWeight.bold, color: pal.textPrimary, align: DashTextAlign.left, monoDigits: true)
+        if hasPriorityTirePressure(ctx) {
+            let tpRect = DashRect(x: stage.lowerLeftSlot.rect.minX, y: stage.lowerLeftSlot.rect.maxY - mHy(m, 24.0), width: stage.lowerLeftSlot.rect.width, height: mHy(m, 22.0))
+            drawTirePressureWidget(canvas: canvas, rect: tpRect, ctx: ctx, pal: pal, showFrame: false)
+        }
+    }
+    canvas.restore()
+}
