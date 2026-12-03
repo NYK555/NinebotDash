@@ -63,6 +63,16 @@ public func drawAmapNavigationTheme(canvas: DashCanvas, powerFX: PowerFXState, r
         let fullMap = SlotPlacement(rect: work, alpha: 1.0, scale: 1.0)
         drawNavViewportWidget(canvas: canvas, slot: fullMap, slideOffsetX: 0.0, ctx: ctx, pal: pal, frameStyle: NavFrameStyle.seamlessVignette)
 
+        if hasPriorityTirePressure(ctx) {
+            let tpRect = DashRect(
+                x: work.minX + mWx(m, 16.0),
+                y: work.minY + mHy(m, 14.0),
+                width: dMax(mWx(m, 150.0), work.width * 0.20),
+                height: mHy(m, 22.0)
+            )
+            drawTirePressureWidget(canvas: canvas, rect: tpRect, ctx: ctx, pal: pal, showFrame: false)
+        }
+
         let speed = iMax(0, roundInt(ctx.s.speedKmh))
         let speedPt = dMin(mSp(m, speed >= 100 ? 72.0 : 88.0), work.width * 0.24)
         let anchorX = work.maxX - mWx(m, 16.0)
@@ -75,16 +85,70 @@ public func drawAmapNavigationTheme(canvas: DashCanvas, powerFX: PowerFXState, r
         let stage = resolveResponsiveStage(ctx: ctx, policy: UpperLayoutPolicy.expandHeroWhenNoNav)
         let hero = stage.upperHeroSlot.rect
         let speed = iMax(0, roundInt(ctx.s.speedKmh))
+
+        // Speed wake aura
+        canvas.drawRadialGlow(
+            cx: hero.midX, cy: hero.midY,
+            radius: dMin(hero.width * 0.55, hero.height * 0.90),
+            innerColor: withAlpha(pal.accentPrimary, 0.16 + ctx.fx.speedFrac * 0.18),
+            outerColor: rgba(0.0, 0.0, 0.0, 0.0)
+        )
+
+        // Hero clock + speed
         canvas.drawText(text: snapshotClockText(ctx.s), x: hero.midX, y: hero.minY + mHy(m, 28.0), size: mSp(m, 20.0), weight: DashFontWeight.heavy, color: pal.textSecondary, align: DashTextAlign.center, monoDigits: true)
-        canvas.drawText(text: "\(speed)", x: hero.midX, y: hero.midY, size: dMin(mSp(m, speed >= 100 ? 120.0 : 150.0), hero.width * 0.42), weight: DashFontWeight.heavy, color: pal.textPrimary, align: DashTextAlign.center, monoDigits: true, glowColor: pal.accentPrimary)
+        let speedPt = dMin(mSp(m, speed >= 100 ? 120.0 : 150.0), hero.width * 0.42)
+        canvas.drawText(text: "\(speed)", x: hero.midX, y: hero.midY, size: speedPt, weight: DashFontWeight.heavy, color: pal.textPrimary, align: DashTextAlign.center, monoDigits: true, glowColor: pal.accentPrimary)
         canvas.drawText(text: "km/h", x: hero.midX, y: hero.maxY - mHy(m, 12.0), size: mSp(m, 15.0), weight: DashFontWeight.bold, color: pal.accentPrimary, align: DashTextAlign.center)
+
+        // Load readout (power / G)
         drawSharedLoadReadoutWidget(canvas: canvas, slot: stage.midLoadSlot, ctx: ctx, pal: pal, skew: 0.0, showSubtitle: true)
+
+        // Left lower: trip & max speed
         let trip = formatSingleMetric(kind: MetricKind.tripDistance, ctx: ctx, pal: pal)
-        canvas.drawText(text: "\(snapshotClockText(ctx.s))  ·  \(trip.value) \(trip.unit)", x: stage.lowerLeftSlot.rect.minX, y: stage.lowerLeftSlot.rect.midY, size: mSp(m, 18.0), weight: DashFontWeight.bold, color: pal.textPrimary, align: DashTextAlign.left, monoDigits: true)
-        if hasPriorityTirePressure(ctx) {
-            let tpRect = DashRect(x: stage.lowerLeftSlot.rect.minX, y: stage.lowerLeftSlot.rect.maxY - mHy(m, 24.0), width: stage.lowerLeftSlot.rect.width, height: mHy(m, 22.0))
-            drawTirePressureWidget(canvas: canvas, rect: tpRect, ctx: ctx, pal: pal, showFrame: false)
+        let maxS = formatSingleMetric(kind: MetricKind.maxSpeed, ctx: ctx, pal: pal)
+        let leftR = stage.lowerLeftSlot.rect
+        let labelY = leftR.minY + leftR.height * 0.10
+        let valueY = leftR.minY + leftR.height * 0.45
+        let unitY = leftR.minY + leftR.height * 0.72
+        canvas.drawText(text: trip.label, x: leftR.minX, y: labelY, size: mSp(m, 12.5), weight: DashFontWeight.bold, color: pal.textMuted, align: DashTextAlign.left)
+        canvas.drawText(text: trip.value, x: leftR.minX, y: valueY, size: mSp(m, 24.0), weight: DashFontWeight.heavy, color: pal.textPrimary, align: DashTextAlign.left, monoDigits: true)
+        canvas.drawText(text: trip.unit, x: leftR.minX, y: unitY, size: mSp(m, 12.0), weight: DashFontWeight.bold, color: pal.textMuted, align: DashTextAlign.left)
+
+        let col2X = leftR.minX + leftR.width * 0.50
+        canvas.drawText(text: maxS.label, x: col2X, y: labelY, size: mSp(m, 12.5), weight: DashFontWeight.bold, color: pal.textMuted, align: DashTextAlign.left)
+        canvas.drawText(text: maxS.value, x: col2X, y: valueY, size: mSp(m, 24.0), weight: DashFontWeight.heavy, color: pal.accentWarn, align: DashTextAlign.left, monoDigits: true)
+        canvas.drawText(text: maxS.unit, x: col2X, y: unitY, size: mSp(m, 12.0), weight: DashFontWeight.bold, color: pal.accentWarn, align: DashTextAlign.left)
+
+        // Tire pressure (widget handles its own 0.02 alpha visibility threshold internally)
+        drawTirePressureWidget(
+            canvas: canvas,
+            rect: DashRect(x: leftR.minX, y: leftR.maxY - mHy(m, 22.0), width: dMax(leftR.width * 0.94, mWx(m, 200.0)), height: mHy(m, 22.0)),
+            ctx: ctx, pal: pal, showFrame: false
+        )
+
+        // Right lower: battery / range / voltage
+        let batSlot = resolveMetricSlot(blePrimary: MetricKind.vehicleBattery, gpsFallback: MetricKind.phoneBattery, ctx: ctx, pal: pal)
+        let rngSlot = resolveMetricSlot(blePrimary: MetricKind.vehicleRange, gpsFallback: MetricKind.avgSpeed, ctx: ctx, pal: pal)
+        let rightR = stage.lowerRightSlot.rect
+        let bAnchorX = rightR.maxX - rightR.width * 0.42
+        let bDisplay = batSlot.unit.isEmpty ? batSlot.value : "\(batSlot.value)\(batSlot.unit)"
+        canvas.drawText(text: batSlot.label, x: bAnchorX, y: labelY, size: mSp(m, 12.5), weight: DashFontWeight.bold, color: pal.textMuted, align: DashTextAlign.right)
+        canvas.drawText(text: bDisplay, x: bAnchorX, y: valueY, size: mSp(m, 24.0), weight: DashFontWeight.heavy, color: batSlot.color, align: DashTextAlign.right, monoDigits: true)
+
+        let rAnchorX = rightR.maxX
+        canvas.drawText(text: rngSlot.label, x: rAnchorX, y: labelY, size: mSp(m, 12.5), weight: DashFontWeight.bold, color: pal.textMuted, align: DashTextAlign.right)
+        let rngDisplay = rngSlot.unit.isEmpty ? rngSlot.value : "\(rngSlot.value)\(rngSlot.unit)"
+        canvas.drawText(text: rngDisplay, x: rAnchorX, y: valueY, size: mSp(m, 24.0), weight: DashFontWeight.heavy, color: rngSlot.color, align: DashTextAlign.right, monoDigits: true)
+        canvas.drawText(text: rngSlot.unit, x: rAnchorX, y: unitY, size: mSp(m, 12.0), weight: DashFontWeight.bold, color: pal.textMuted, align: DashTextAlign.right)
+
+        // Voltage line
+        if let vt = ctx.battery.voltageText {
+            canvas.drawText(text: vt, x: bAnchorX, y: unitY, size: mSp(m, 14.0), weight: DashFontWeight.bold, color: pal.textSecondary, align: DashTextAlign.right, monoDigits: true)
         }
+
+        // Source indicator dot
+        let src = sourceIndicator(s: ctx.s, darkStyle: true)
+        canvas.fillCircle(cx: leftR.minX + mPx(m, 4.0), cy: leftR.maxY - mHy(m, 4.0), radius: mPx(m, 3.5), color: src.color)
     }
     canvas.restore()
 }
