@@ -75,11 +75,18 @@ fun drawAmapNavigationTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveF
         // Speed wake aura
         canvas.drawRadialGlow( cx = hero.midX, cy = hero.midY, radius = dMin(hero.width * 0.55, hero.height * 0.90), innerColor = withAlpha(pal.accentPrimary, 0.16 + ctx.fx.speedFrac * 0.18), outerColor = rgba(0.0, 0.0, 0.0, 0.0) )
 
-        // Hero clock + speed
-        canvas.drawText(text = snapshotClockText(ctx.s), x = hero.midX, y = hero.minY + mHy(m, 28.0), size = mSp(m, 20.0), weight = DashFontWeight.HEAVY, color = pal.textSecondary, align = DashTextAlign.CENTER, monoDigits = true)
-        val speedPt = dMin(mSp(m,if (speed >= 100) 120.0 else 150.0), hero.width * 0.42)
+        // Heading readout (top-left of hero)
+        val deg = iMax(0, roundInt(ctx.s.headingDegrees)) % 360
+        canvas.drawText(text = ctx.s.compassLabel, x = hero.minX + mWx(m, 10.0), y = hero.minY + mHy(m, 14.0), size = mSp(m, 15.0), weight = DashFontWeight.BOLD, color = pal.textSecondary, align = DashTextAlign.LEFT)
+        canvas.drawText(text = "${deg}°", x = hero.minX + mWx(m, 10.0), y = hero.minY + mHy(m, 38.0), size = mSp(m, 19.0), weight = DashFontWeight.HEAVY, color = pal.textPrimary, align = DashTextAlign.LEFT, monoDigits = true)
+
+        // Clock (top-right of hero)
+        canvas.drawText(text = snapshotClockText(ctx.s), x = hero.maxX - mWx(m, 10.0), y = hero.minY + mHy(m, 16.0), size = mSp(m, 18.0), weight = DashFontWeight.HEAVY, color = pal.textSecondary, align = DashTextAlign.RIGHT, monoDigits = true)
+
+        // Hero speed
+        val speedPt = dMin(mSp(m,if (speed >= 100) 116.0 else 146.0), hero.width * 0.40)
         canvas.drawText(text = "${speed}", x = hero.midX, y = hero.midY, size = speedPt, weight = DashFontWeight.HEAVY, color = pal.textPrimary, align = DashTextAlign.CENTER, monoDigits = true, glowColor = pal.accentPrimary)
-        canvas.drawText(text = "km/h", x = hero.midX, y = hero.maxY - mHy(m, 12.0), size = mSp(m, 15.0), weight = DashFontWeight.BOLD, color = pal.accentPrimary, align = DashTextAlign.CENTER)
+        canvas.drawText(text = "km/h", x = hero.midX, y = hero.maxY - mHy(m, 14.0), size = mSp(m, 15.0), weight = DashFontWeight.BOLD, color = pal.accentPrimary, align = DashTextAlign.CENTER)
 
         // Load readout (power / G)
         drawSharedLoadReadoutWidget(canvas = canvas, slot = stage.midLoadSlot, ctx = ctx, pal = pal, skew = 0.0, showSubtitle = true)
@@ -103,26 +110,41 @@ fun drawAmapNavigationTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveF
         // Tire pressure (widget handles its own 0.02 alpha visibility threshold internally)
         drawTirePressureWidget( canvas = canvas, rect = DashRect(x = leftR.minX, y = leftR.maxY - mHy(m, 22.0), width = dMax(leftR.width * 0.94, mWx(m, 200.0)), height = mHy(m, 22.0)), ctx = ctx, pal = pal, showFrame = false )
 
-        // Right lower: battery / range / voltage
-        val batSlot = resolveMetricSlot(blePrimary = MetricKind.VEHICLE_BATTERY, gpsFallback = MetricKind.PHONE_BATTERY, ctx = ctx, pal = pal)
-        val rngSlot = resolveMetricSlot(blePrimary = MetricKind.VEHICLE_RANGE, gpsFallback = MetricKind.AVG_SPEED, ctx = ctx, pal = pal)
+        // Right lower: range (with GPS avg-speed fallback) + voltage, NOT phone-battery fallback
+        val rngSlot = formatSingleMetric(kind = MetricKind.VEHICLE_RANGE, ctx = ctx, pal = pal)
         val rightR = stage.lowerRightSlot.rect
-        val bAnchorX = rightR.maxX - rightR.width * 0.42
-        val bDisplay = if (batSlot.unit.isEmpty()) batSlot.value else "${batSlot.value}${batSlot.unit}"
-        canvas.drawText(text = batSlot.label, x = bAnchorX, y = labelY, size = mSp(m, 12.5), weight = DashFontWeight.BOLD, color = pal.textMuted, align = DashTextAlign.RIGHT)
-        canvas.drawText(text = bDisplay, x = bAnchorX, y = valueY, size = mSp(m, 24.0), weight = DashFontWeight.HEAVY, color = batSlot.color, align = DashTextAlign.RIGHT, monoDigits = true)
+        val bLabelX = rightR.maxX - rightR.width * 0.42
+        val bDisplay = if (rngSlot.unit.isEmpty()) rngSlot.value else "${rngSlot.value}${rngSlot.unit}"
+        canvas.drawText(text = rngSlot.label, x = bLabelX, y = labelY, size = mSp(m, 12.5), weight = DashFontWeight.BOLD, color = pal.textMuted, align = DashTextAlign.LEFT)
+        canvas.drawText(text = bDisplay, x = bLabelX, y = valueY, size = mSp(m, 24.0), weight = DashFontWeight.HEAVY, color = rngSlot.color, align = DashTextAlign.LEFT, monoDigits = true)
+        canvas.drawText(text = rngSlot.unit, x = bLabelX, y = unitY, size = mSp(m, 12.0), weight = DashFontWeight.BOLD, color = pal.textMuted, align = DashTextAlign.LEFT)
 
+        // Battery % + voltage (right-aligned)
         val rAnchorX = rightR.maxX
-        canvas.drawText(text = rngSlot.label, x = rAnchorX, y = labelY, size = mSp(m, 12.5), weight = DashFontWeight.BOLD, color = pal.textMuted, align = DashTextAlign.RIGHT)
-        val rngDisplay = if (rngSlot.unit.isEmpty()) rngSlot.value else "${rngSlot.value}${rngSlot.unit}"
-        canvas.drawText(text = rngDisplay, x = rAnchorX, y = valueY, size = mSp(m, 24.0), weight = DashFontWeight.HEAVY, color = rngSlot.color, align = DashTextAlign.RIGHT, monoDigits = true)
-        canvas.drawText(text = rngSlot.unit, x = rAnchorX, y = unitY, size = mSp(m, 12.0), weight = DashFontWeight.BOLD, color = pal.textMuted, align = DashTextAlign.RIGHT)
-
-        // Voltage line
+        canvas.drawText(text = ctx.battery.percentText, x = rAnchorX, y = labelY, size = mSp(m, 12.5), weight = DashFontWeight.BOLD, color = pal.textMuted, align = DashTextAlign.RIGHT)
         val _opt1 = ctx.battery.voltageText
         if (_opt1 != null) {
             val vt = _opt1
-            canvas.drawText(text = vt, x = bAnchorX, y = unitY, size = mSp(m, 14.0), weight = DashFontWeight.BOLD, color = pal.textSecondary, align = DashTextAlign.RIGHT, monoDigits = true)
+            canvas.drawText(text = vt, x = rAnchorX, y = valueY, size = mSp(m, 22.0), weight = DashFontWeight.HEAVY, color = pal.textSecondary, align = DashTextAlign.RIGHT, monoDigits = true)
+        }
+
+        // Speed history trace
+        val plot = DashRect(x = bLabelX, y = unitY + mHy(m, 2.0), width = rightR.maxX - bLabelX, height = mHy(m, 16.0))
+        val frame = DashPath()
+        frame.addRect(plot)
+        canvas.strokePath(path = frame, color = withAlpha(pal.textMuted, 0.45), lineWidth = mLine(m, 1.0), cap = DashLineCap.ROUND, join = DashLineJoin.ROUND, dash = null)
+        val hist = ctx.s.speedHistory
+        if (hist.size >= 2) {
+            val n = hist.size
+            val maxV = dMax(1.0, ctx.s.maxSpeedKmh)
+            val path = DashPath()
+            for (i in 0 until n) {
+                val px = plot.x + plot.width * (toDouble(i) / toDouble(n - 1))
+                val v = dClamp(hist[i] / maxV, 0.0, 1.0)
+                val py = plot.maxY - plot.height * v
+                if i == 0 { path.moveTo(px, py) } else { path.lineTo(px, py) }
+            }
+            canvas.strokePath(path = path, color = pal.accentPrimary, lineWidth = mLine(m, 2.0), cap = DashLineCap.ROUND, join = DashLineJoin.ROUND, dash = null)
         }
 
         // Source indicator dot
