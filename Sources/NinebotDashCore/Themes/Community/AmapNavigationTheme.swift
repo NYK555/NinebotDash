@@ -106,6 +106,22 @@ public func drawAmapNavigationTheme(canvas: DashCanvas, powerFX: PowerFXState, r
         canvas.drawLine(x1: hero.minX + mWx(m, 8.0), y1: gridTop, x2: hero.maxX - mWx(m, 8.0), y2: gridTop, color: withAlpha(pal.surfaceStroke, 0.35), width: mLine(m, 1.0), cap: DashLineCap.butt)
         canvas.drawLine(x1: hero.midX, y1: hero.minY + mHy(m, 12.0), x2: hero.midX, y2: dividerY - mHy(m, 8.0), color: withAlpha(pal.surfaceStroke, 0.28), width: mLine(m, 1.0), cap: DashLineCap.butt)
 
+        // Gauge tick marks around the cruise speed ring (12 cardinal ticks).
+        for tick in 0..<12 {
+            let angle = (Double(tick) * 30.0 - 90.0) * 0.017453292519943295
+            let inner = ringR + mPx(m, 8.0)
+            let outer = ringR + mPx(m, tick % 3 == 0 ? 16.0 : 12.0)
+            canvas.drawLine(
+                x1: hero.midX + dCos(angle) * inner,
+                y1: hero.midY + dSin(angle) * inner,
+                x2: hero.midX + dCos(angle) * outer,
+                y2: hero.midY + dSin(angle) * outer,
+                color: withAlpha(pal.textMuted, tick % 3 == 0 ? 0.85 : 0.5),
+                width: mLine(m, tick % 3 == 0 ? 2.0 : 1.2),
+                cap: DashLineCap.round
+            )
+        }
+
         // Heading readout (top-left of hero)
         let deg = iMax(0, roundInt(ctx.s.headingDegrees)) % 360
         canvas.drawText(text: ctx.s.compassLabel, x: hero.minX + mWx(m, 10.0), y: hero.minY + mHy(m, 14.0), size: mSp(m, 15.0), weight: DashFontWeight.bold, color: pal.textSecondary, align: DashTextAlign.left)
