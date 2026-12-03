@@ -94,6 +94,11 @@ public func drawAmapNavigationTheme(canvas: DashCanvas, powerFX: PowerFXState, r
             outerColor: rgba(0.0, 0.0, 0.0, 0.0)
         )
 
+        // Cruise speed ring: full track plus a live arc that fills with speed.
+        let ringR = dMin(hero.width * 0.46, hero.height * 0.62)
+        canvas.drawArc(cx: hero.midX, cy: hero.midY, radius: ringR, startDeg: 135.0, endDeg: 405.0, color: withAlpha(pal.trackFill, 0.85), lineWidth: mLine(m, 6.0), cap: DashLineCap.round)
+        canvas.drawArc(cx: hero.midX, cy: hero.midY, radius: ringR, startDeg: 135.0, endDeg: 135.0 + 270.0 * ctx.fx.speedFrac, color: withAlpha(pal.accentPrimary, 0.92), lineWidth: mLine(m, 6.0), cap: DashLineCap.round)
+
         // Heading readout (top-left of hero)
         let deg = iMax(0, roundInt(ctx.s.headingDegrees)) % 360
         canvas.drawText(text: ctx.s.compassLabel, x: hero.minX + mWx(m, 10.0), y: hero.minY + mHy(m, 14.0), size: mSp(m, 15.0), weight: DashFontWeight.bold, color: pal.textSecondary, align: DashTextAlign.left)
