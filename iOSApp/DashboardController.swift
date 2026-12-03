@@ -110,6 +110,7 @@ private final class RenderPipeline {
     private let smartBMSClient: SmartBMSBLEClient
     private let bleTransport: CoreBluetoothTransport
     private let navEngine: CyclingNavigationEngine
+    private var themeBeforeNavigation: DashboardTheme?
     private let navigationVoiceCoach = NavigationVoiceCoach()
     private let tileProcessor: DarkMapTileProcessor
     /// Amap weather + rain alert (Spec §5.2); reuses the rider's navigation Amap Key.
@@ -3105,7 +3106,8 @@ final class DashboardController: ObservableObject {
         navHUDState = NavigationHUDState(status: .planning, travelMode: mode, destinationName: poi.name)
         if autoSwitchTheme {
             if !selectedTheme.capabilities.supportsNavigation {
-                selectedTheme = .navHud
+                if themeBeforeNavigation == nil { themeBeforeNavigation = selectedTheme }
+                selectedTheme = .amapNav
             }
             if isDemoMode {
                 isDemoMode = false
