@@ -37,7 +37,7 @@ enum class DashboardTheme(
     LIGHT_DOTS("lightdots", "光点", "光点阵列 · 0.32 秒恒定脉冲 · 整瓦功率", "金色光点环", "黑底点阵画布上，居中的金色光点环以固定 0.32 秒节拍向外扩散冲击波，静止待命显示 READY，起步后切换为大车速；下方整瓦功率/纵向 G 共用读数，底部无框排布时间、电压、里程、电量与续航，导航时地图自动让位。", ThemeTier.COMMUNITY, "@shaun071212-cell", "https://github.com/shaun071212-cell", false),
     POCKET_ARCADE("pocketarcade", "掌上街机", "街机时速 · 本次极速 · 24 小时时钟", "口袋骑手", "橙色街机显示实时时速，底栏两侧常驻本次极速与当前时间。骑手上方显示整瓦功率或纵向 G，开启导航后骑手切换为路线并避开原车浮窗。", ThemeTier.COMMUNITY, "cixiangtao", "https://github.com/cixiangtao", false),
     COIN_OP("coinop", "投币乐园", "投币街机 · 像素道具 · 棋盘计分", "紫晶游乐厅", "亮紫棋盘中央的红橙街机显示时速与实时功率（仅手机测速时显示纵向 G 值），左右计分区常驻本次极速和当前时间，底部记录单程里程。导航出现时占用上方空位。", ThemeTier.COMMUNITY, "cixiangtao", "https://github.com/cixiangtao", false),
-    AMAP_NAV("amapnav", "高德导航", "高德地图全屏导航 · 实时位置 · 语音转向", "高德全屏导航", "高德骑行导航全屏座舱：地图、当前位置、路线和转向提示铺满工作区，支持多尺寸屏幕与语音播报。", ThemeTier.COMMUNITY, "@YKN-hub", "https://github.com/YKN-hub", false);
+    AMAP_NAV("amapnav", "高德导航", "高德地图全屏铺满 · 悬浮大车速 · 转向箭头优先", "高德全屏导航", "骑行导航全屏地图座舱：高德暗色底图与路线覆盖工作区，原生遮挡自动避让，转向指引清晰置顶，车速和功率读数无框悬浮，支持多尺寸屏幕。", ThemeTier.COMMUNITY, "@YKN-hub", "https://github.com/YKN-hub", false);
 
     val isCommunity: Boolean
         get() = tier == ThemeTier.COMMUNITY
@@ -105,7 +105,7 @@ enum class DashboardTheme(
             LIGHT_DOTS -> listOf(ThemeStyleTag.MINIMAL, ThemeStyleTag.PIXEL)
             POCKET_ARCADE -> listOf(ThemeStyleTag.PIXEL)
             COIN_OP -> listOf(ThemeStyleTag.PIXEL)
-            AMAP_NAV -> listOf(ThemeStyleTag.NAVIGATION)
+            AMAP_NAV -> listOf(ThemeStyleTag.NAVIGATION, ThemeStyleTag.MINIMAL)
         }
 
     val primaryStyleLabel: String
