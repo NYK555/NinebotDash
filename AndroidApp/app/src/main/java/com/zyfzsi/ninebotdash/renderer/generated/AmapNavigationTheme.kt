@@ -77,12 +77,15 @@ fun drawAmapNavigationTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveF
 
         // Cruise speed ring: full track plus a live arc that fills with speed.
         val ringR = dMin(hero.width * 0.46, hero.height * 0.62)
+        val liveSweep = 270.0 * dMax(ctx.fx.speedFrac, 0.04)
         canvas.drawArc(cx = hero.midX, cy = hero.midY, radius = ringR, startDeg = 135.0, endDeg = 405.0, color = withAlpha(pal.trackFill, 0.85), lineWidth = mLine(m, 6.0), cap = DashLineCap.ROUND)
-        canvas.drawArc(cx = hero.midX, cy = hero.midY, radius = ringR, startDeg = 135.0, endDeg = 135.0 + 270.0 * ctx.fx.speedFrac, color = withAlpha(pal.accentPrimary, 0.92), lineWidth = mLine(m, 6.0), cap = DashLineCap.ROUND)
+        canvas.drawArc(cx = hero.midX, cy = hero.midY, radius = ringR, startDeg = 135.0, endDeg = 135.0 + liveSweep, color = withAlpha(pal.accentPrimary, 0.92), lineWidth = mLine(m, 6.0), cap = DashLineCap.ROUND)
 
-        // Horizon divider separating the hero from the lower readout band.
+        // Faint map grid behind the hero so the cruise view reads as a map cockpit.
         val dividerY = hero.maxY - mHy(m, 6.0)
-        canvas.drawLine(x1 = sp.leftInset + mWx(m, 10.0), y1 = dividerY, x2 = sp.width - sp.rightInset - mWx(m, 10.0), y2 = dividerY, color = withAlpha(pal.accentPrimary, 0.22), width = mLine(m, 1.0), cap = DashLineCap.ROUND)
+        val gridTop = hero.minY + hero.height * 0.34
+        canvas.drawLine(x1 = hero.minX + mWx(m, 8.0), y1 = gridTop, x2 = hero.maxX - mWx(m, 8.0), y2 = gridTop, color = withAlpha(pal.surfaceStroke, 0.35), width = mLine(m, 1.0), cap = DashLineCap.BUTT)
+        canvas.drawLine(x1 = hero.midX, y1 = hero.minY + mHy(m, 12.0), x2 = hero.midX, y2 = dividerY - mHy(m, 8.0), color = withAlpha(pal.surfaceStroke, 0.28), width = mLine(m, 1.0), cap = DashLineCap.BUTT)
 
         // Heading readout (top-left of hero)
         val deg = iMax(0, roundInt(ctx.s.headingDegrees)) % 360
