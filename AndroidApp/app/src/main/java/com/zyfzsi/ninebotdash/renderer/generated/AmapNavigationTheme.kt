@@ -80,6 +80,10 @@ fun drawAmapNavigationTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveF
         canvas.drawArc(cx = hero.midX, cy = hero.midY, radius = ringR, startDeg = 135.0, endDeg = 405.0, color = withAlpha(pal.trackFill, 0.85), lineWidth = mLine(m, 6.0), cap = DashLineCap.ROUND)
         canvas.drawArc(cx = hero.midX, cy = hero.midY, radius = ringR, startDeg = 135.0, endDeg = 135.0 + 270.0 * ctx.fx.speedFrac, color = withAlpha(pal.accentPrimary, 0.92), lineWidth = mLine(m, 6.0), cap = DashLineCap.ROUND)
 
+        // Horizon divider separating the hero from the lower readout band.
+        val dividerY = hero.maxY - mHy(m, 6.0)
+        canvas.drawLine(x1 = sp.leftInset + mWx(m, 10.0), y1 = dividerY, x2 = sp.width - sp.rightInset - mWx(m, 10.0), y2 = dividerY, color = withAlpha(pal.accentPrimary, 0.22), width = mLine(m, 1.0), cap = DashLineCap.ROUND)
+
         // Heading readout (top-left of hero)
         val deg = iMax(0, roundInt(ctx.s.headingDegrees)) % 360
         canvas.drawText(text = ctx.s.compassLabel, x = hero.minX + mWx(m, 10.0), y = hero.minY + mHy(m, 14.0), size = mSp(m, 15.0), weight = DashFontWeight.BOLD, color = pal.textSecondary, align = DashTextAlign.LEFT)
