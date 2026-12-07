@@ -534,6 +534,8 @@ class DashboardRuntime private constructor(private val appContext: Context) {
         connectionOpener = { url -> AndroidDarkMapTileManager.openInternetConnection(appContext, url) }
     )
     private val navEngine = CyclingNavigationEngine()
+    /** Turn-by-turn voice guidance (TTS). Ducks other audio while speaking. */
+    private val navigationVoiceCoach = NavigationVoiceCoach(appContext)
     private val weatherExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "NinebotDash-Weather").apply { isDaemon = true }
     }
@@ -3022,6 +3024,15 @@ class DashboardRuntime private constructor(private val appContext: Context) {
                 fixUptime = liveCoord?.fixUptimeSec,
                 simpleMode = effectiveSimpleNav
             )
+            // Feed live HUD state to the voice coach (ducks other audio while speaking).
+            navigationVoiceCoach.onNavigationUpdate(
+                status = navOut.hudState.status.name,
+                maneuver = navOut.hudState.maneuver.name,
+                instruction = navOut.hudState.instructionText,
+                nextTurnDistanceMeters = navOut.hudState.nextTurnDistanceMeters,
+                destinationName = navOut.hudState.destinationName,
+                nowMs = System.currentTimeMillis()
+            )
             if (navOut.hudState.status == NavigationStatus.ARRIVED) {
                 val arrivedDestination = navOut.hudState.destinationName
                 val travelMode = navOut.hudState.travelMode
@@ -4856,6 +4867,7 @@ class DashboardRuntime private constructor(private val appContext: Context) {
         isReroutingInFlight = false
 
         navEngine.startRoute(route, uptimeSec(), isReroute = false)
+        navigationVoiceCoach.start()
         recordRecentDestination(poi)
         clearNavigationCandidates()
 
@@ -4956,6 +4968,7 @@ class DashboardRuntime private constructor(private val appContext: Context) {
                     return@submit
                 }
                 navEngine.startRoute(route, uptimeSec(), isReroute = false)
+                navigationVoiceCoach.start()
                 recordRecentDestination(poi)
                 val readyMsg = if (route.usedLongDistanceFallback) {
                     "路线已就绪：${poi.name}（超出${mode.shortLabel}单次距离上限，已自动切换不走高速远距离路线，请注意限行标志）"
@@ -5013,6 +5026,7 @@ class DashboardRuntime private constructor(private val appContext: Context) {
         activeRouteFuture?.cancel(true)
         activeRouteFuture = null
         activeDestinationPoi = null
+        navigationVoiceCoach.stop()
         navEngine.stopNavigation()
         darkMapTiles.clearCache()
         renderer.setDynamicMapBackdrop(null)
@@ -5042,6 +5056,7 @@ class DashboardRuntime private constructor(private val appContext: Context) {
         activeRouteFuture?.cancel(true)
         activeRouteFuture = null
         activeDestinationPoi = null
+        navigationVoiceCoach.stop()
         navEngine.stopNavigation()
         if (!keepMapBackdrop) {
             darkMapTiles.clearCache()
@@ -5093,6 +5108,7 @@ class DashboardRuntime private constructor(private val appContext: Context) {
                     return@submit
                 }
                 navEngine.startRoute(route, uptimeSec(), isReroute = true)
+                navigationVoiceCoach.start()
                 appendLog(String.format(Locale.US, "偏航重算成功：新距离=%.0fm", route.totalDistanceMeters), "NAV")
             } catch (t: Throwable) {
                 if (t is InterruptedException || Thread.currentThread().isInterrupted) return@submit
