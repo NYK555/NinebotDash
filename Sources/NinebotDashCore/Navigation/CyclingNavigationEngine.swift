@@ -96,11 +96,11 @@ public final class CyclingNavigationEngine {
 
     public func setTravelMode(_ mode: NavigationTravelMode) {
         lock.withLock { travelMode = mode }
+    }
 
     /// Sets north-up camera orientation. Next update() honors it.
     public func setNorthUp(_ enabled: Bool) {
-        northUpEnabled = enabled
-    }
+        lock.withLock { northUpEnabled = enabled }
     }
 
     public func markPlanning(destinationName: String, mode: NavigationTravelMode) {
