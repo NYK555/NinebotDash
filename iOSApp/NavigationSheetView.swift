@@ -275,19 +275,6 @@ struct NavigationSheetView: View {
                 }
             }
 
-            Toggle(isOn: $controller.navNorthUpEnabled) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("北向朝上")
-                    Text(
-                        controller.navNorthUpEnabled
-                            ? "地图固定北向朝上，不随骑行方向旋转"
-                            : "车头朝上（默认）：地图随骑行方向旋转，前进方向始终朝上"
-                    )
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                }
-            }
-
             Toggle(isOn: $controller.navDarkMapBackdropEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("显示暗黑街道底图")
@@ -301,6 +288,19 @@ struct NavigationSheetView: View {
                 }
             }
             .disabled(controller.navSimpleModeEnabled)
+
+            Toggle(isOn: $controller.navNorthUpEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("北向朝上")
+                    Text(
+                        controller.navNorthUpEnabled
+                            ? "地图固定北向朝上，不随骑行方向旋转"
+                            : "车头朝上（默认）：地图随骑行方向旋转，前进方向始终朝上"
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
