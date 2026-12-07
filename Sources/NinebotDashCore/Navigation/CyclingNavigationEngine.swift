@@ -10,11 +10,13 @@ public struct NavigationTileAlignment: Equatable, Sendable {
     public let zoom: Int
     public let centerWorldPx: GeoCoordMath.MercatorPixel
     public let token: Int
+    public let tileSizePx: Int
 
-    public init(zoom: Int, centerWorldPx: GeoCoordMath.MercatorPixel, token: Int) {
+    public init(zoom: Int, centerWorldPx: GeoCoordMath.MercatorPixel, token: Int, tileSizePx: Int = 512) {
         self.zoom = zoom
         self.centerWorldPx = centerWorldPx
         self.token = token
+        self.tileSizePx = tileSizePx
     }
 }
 
