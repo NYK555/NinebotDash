@@ -1772,6 +1772,57 @@ private struct SettingsSheet: View {
     @ViewBuilder
     private var settingsForm: some View {
         Form {
+        formAppearance
+        formFunctions
+        formDashboard
+        formSpeedGauge
+        formWebPreview
+        formAbout
+            }
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .fontWeight(.semibold)
+                }
+            }
+            .navigationDestination(for: Subpage.self) { subpage in
+                switch subpage {
+                case .navigation:
+                    NavigationSheetView(
+                        controller: controller,
+                        embedsInNavigationStack: false,
+                        onDone: popSubpage
+                    )
+                case .battery:
+                    BatterySettingsView(
+                        controller: controller,
+                        embedsInNavigationStack: false,
+                        onDone: popSubpage
+                    )
+                case .ble:
+                    BLESettingsView(
+                        controller: controller,
+                        initialPage: .settings,
+                        embedsInNavigationStack: false,
+                        onDone: popSubpage
+                    )
+                case .bikeLaunchAutomation:
+                    BikeLaunchAutomationView(onDone: popSubpage)
+                case .externalController:
+                    ExternalControllerSettingsView(
+                        controller: controller,
+                        embedsInNavigationStack: false,
+                        onDone: popSubpage
+                    )
+                }
+        }
+    }
+
+    /// Extracted settings section to keep type-checking fast.
+    @ViewBuilder
+    private var formAppearance: some View {
                 Section("面板外观") {
                     Picker("面板外观", selection: $appearance) {
                         ForEach(PanelAppearance.allCases, id: \.self) { choice in
@@ -1780,7 +1831,11 @@ private struct SettingsSheet: View {
                     }
                     .pickerStyle(.segmented)
                 }
+    }
 
+    /// Extracted settings section to keep type-checking fast.
+    @ViewBuilder
+    private var formFunctions: some View {
                 Section("功能") {
                     NavigationLink(value: Subpage.navigation) {
                         SettingsLabel(
@@ -1831,7 +1886,11 @@ private struct SettingsSheet: View {
                         )
                     }
                 }
+    }
 
+    /// Extracted settings section to keep type-checking fast.
+    @ViewBuilder
+    private var formDashboard: some View {
                 Section {
                     Menu {
                         ForEach(NinebotDashboardModel.groupedByBrand) { group in
@@ -1936,7 +1995,11 @@ private struct SettingsSheet: View {
                 } header: {
                     Text("仪表与投屏")
                 }
+    }
 
+    /// Extracted settings section to keep type-checking fast.
+    @ViewBuilder
+    private var formSpeedGauge: some View {
                 Section("测速与表盘") {
                     if controller.dashboardModel.brand != .zeeho {
                         Toggle(isOn: $controller.preferBLETelemetry) {
@@ -2115,7 +2178,11 @@ private struct SettingsSheet: View {
                     }
                     .padding(.vertical, 4)
                 }
+    }
 
+    /// Extracted settings section to keep type-checking fast.
+    @ViewBuilder
+    private var formWebPreview: some View {
                 Section("网页预览服务") {
                     Toggle(isOn: Binding(
                         get: { controller.isPreviewServerRunning },
@@ -2170,7 +2237,11 @@ private struct SettingsSheet: View {
                         }
                     }
                 }
+    }
 
+    /// Extracted settings section to keep type-checking fast.
+    @ViewBuilder
+    private var formAbout: some View {
                 Section("关于") {
                     LabeledContent("版本", value: controller.appVersionLabel)
                     Button {
@@ -2211,46 +2282,6 @@ private struct SettingsSheet: View {
                     SettingsNavRow(title: "免费声明与使用步骤", icon: "info.circle", tint: DS.amber, action: onOpenWelcomeNotice)
                     LabeledContent("本机地址", value: controller.localIP)
                 }
-            }
-            .navigationTitle("设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") { dismiss() }
-                        .fontWeight(.semibold)
-                }
-            }
-            .navigationDestination(for: Subpage.self) { subpage in
-                switch subpage {
-                case .navigation:
-                    NavigationSheetView(
-                        controller: controller,
-                        embedsInNavigationStack: false,
-                        onDone: popSubpage
-                    )
-                case .battery:
-                    BatterySettingsView(
-                        controller: controller,
-                        embedsInNavigationStack: false,
-                        onDone: popSubpage
-                    )
-                case .ble:
-                    BLESettingsView(
-                        controller: controller,
-                        initialPage: .settings,
-                        embedsInNavigationStack: false,
-                        onDone: popSubpage
-                    )
-                case .bikeLaunchAutomation:
-                    BikeLaunchAutomationView(onDone: popSubpage)
-                case .externalController:
-                    ExternalControllerSettingsView(
-                        controller: controller,
-                        embedsInNavigationStack: false,
-                        onDone: popSubpage
-                    )
-                }
-        }
     }
 
     private func popSubpage() {
