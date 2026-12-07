@@ -44,6 +44,7 @@ struct NavigationSheetView: View {
                 }
 
                 travelPreferencesSection
+                voicePreferencesSection
                 keyConfigurationSection
             }
             .navigationTitle("高德骑行导航")
@@ -299,6 +300,53 @@ struct NavigationSheetView: View {
                     )
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    // MARK: - Voice Guidance Settings (ported from Mostiiima/NinebotDash-VoiceiOS)
+
+    private var voicePreferencesSection: some View {
+        Section("语音播报") {
+            Toggle(isOn: $controller.voiceNavEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("导航语音播报")
+                    Text("转向、偏航、到达时语音提示；播报时自动压低多媒体音量")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if controller.voiceNavEnabled {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("播报音量")
+                        Spacer()
+                        Text("\(Int(controller.voiceVolume * 100))%")
+                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                    }
+                    Slider(value: $controller.voiceVolume, in: 0.3...1.0)
+                    Text("语速")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Slider(value: $controller.voiceSpeechRate, in: 0.42...0.60)
+                }
+
+                Picker("播报密度", selection: $controller.voiceDensity) {
+                    ForEach(VoiceAnnounceDensity.allCases) { d in
+                        Text(d.displayName).tag(d)
+                    }
+                }
+                Text(controller.voiceDensity.summary)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                Button {
+                    controller.playVoiceSample()
+                } label: {
+                    Label("试听播报", systemImage: "speaker.wave.2")
                 }
             }
         }
