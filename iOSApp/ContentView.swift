@@ -1756,7 +1756,22 @@ private struct SettingsSheet: View {
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
-            Form {
+            settingsForm
+        }
+        .tint(DS.accent)
+        .onChange(of: controller.dashboardModel) { model in
+            if model.brand == .zeeho {
+                navigationPath.removeAll { $0 == .ble || $0 == .bikeLaunchAutomation }
+            }
+        }
+    }
+
+
+    /// Extracted Form contents so the body type-checks quickly (huge Form bodies can exceed
+    /// Swift type-check budget when the module grows).
+    @ViewBuilder
+    private var settingsForm: some View {
+        Form {
                 Section("面板外观") {
                     Picker("面板外观", selection: $appearance) {
                         ForEach(PanelAppearance.allCases, id: \.self) { choice in
@@ -2235,13 +2250,6 @@ private struct SettingsSheet: View {
                         onDone: popSubpage
                     )
                 }
-            }
-        }
-        .tint(DS.accent)
-        .onChange(of: controller.dashboardModel) { model in
-            if model.brand == .zeeho {
-                navigationPath.removeAll { $0 == .ble || $0 == .bikeLaunchAutomation }
-            }
         }
     }
 
