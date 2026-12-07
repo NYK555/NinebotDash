@@ -161,7 +161,8 @@ class CyclingNavigationEngine {
         uptime: Double,
         tileAlignment: NavigationTileAlignment? = null,
         fixUptime: Double? = null,
-        simpleMode: Boolean = false
+        simpleMode: Boolean = false,
+        northUp: Boolean = false
     ): UpdateOutput = synchronized(lock) {
         val dt = if (lastUpdateUptime.isFinite() && uptime > lastUpdateUptime) {
             min(max(uptime - lastUpdateUptime, 0.005), 1.0)
@@ -457,7 +458,11 @@ class CyclingNavigationEngine {
         }
 
         val cameraGcj = if (bestDist <= 22.0) bestProj else riderGcj
-        val cameraHeading = if (hasMovingHeading) {
+        val cameraHeading = if (northUp) {
+            // North-up: keep the camera frame unrotated so the raster, route vectors, and north
+            // marker all resolve to true-north orientation (cameraHeading = 0).
+            0.0
+        } else if (hasMovingHeading) {
             smoothedHeadingDeg
         } else {
             lookaheadRouteBearingLocked(bestSegIdx, smoothedHeadingDeg)
