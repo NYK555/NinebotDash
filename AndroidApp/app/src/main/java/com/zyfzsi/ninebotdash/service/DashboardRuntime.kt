@@ -223,6 +223,7 @@ data class DashboardUiState(
     val navMotorcycleAvoidHighway: Boolean = true,
     val navDarkMapBackdropEnabled: Boolean = true,
     val navSimpleModeEnabled: Boolean = false,
+    val navNorthUp: Boolean = false,
     val navHudState: NavigationHUDState = NavigationHUDState(),
     val navSearchResults: List<NavigationPOI> = emptyList(),
     val navRecentDestinations: List<NavigationPOI> = emptyList(),
@@ -665,6 +666,7 @@ class DashboardRuntime private constructor(private val appContext: Context) {
         val navMotoAvoidHighway = prefs.getBoolean("nd_nav_moto_avoid_highway", true)
         val navDarkMap = prefs.getBoolean("nd_nav_dark_map", true)
         val navSimpleMode = prefs.getBoolean("nd_nav_simple_mode", false)
+        val navNorthUp = prefs.getBoolean("nd_nav_north_up", false)
         val extCtrlCfg = loadStoredExternalControllerConfig()
         val bmsCfg = loadStoredBmsConfig()
         return DashboardUiState(
@@ -708,6 +710,7 @@ class DashboardRuntime private constructor(private val appContext: Context) {
             navMotorcycleAvoidHighway = navMotoAvoidHighway,
             navDarkMapBackdropEnabled = navDarkMap,
             navSimpleModeEnabled = navSimpleMode,
+            navNorthUp = navNorthUp,
             showWelcomeNotice = showWelcome,
             showWhatsNew = showWhatsNew,
             hasFineLocationPermission = sensorProvider.hasLocationPermission(),
@@ -3022,7 +3025,8 @@ class DashboardRuntime private constructor(private val appContext: Context) {
                 uptime = now,
                 tileAlignment = tileAlign,
                 fixUptime = liveCoord?.fixUptimeSec,
-                simpleMode = effectiveSimpleNav
+                simpleMode = effectiveSimpleNav,
+                northUp = _uiState.value.navNorthUp
             )
             // Feed live HUD state to the voice coach (ducks other audio while speaking).
             navigationVoiceCoach.onNavigationUpdate(
@@ -4567,6 +4571,11 @@ class DashboardRuntime private constructor(private val appContext: Context) {
             darkMapTiles.clearCache()
             renderer.setDynamicMapBackdrop(null)
         }
+    }
+
+    fun setNavNorthUpEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("nd_nav_north_up", enabled).apply()
+        _uiState.update { it.copy(navNorthUp = enabled) }
     }
 
     fun clearNavigationMessages() {
