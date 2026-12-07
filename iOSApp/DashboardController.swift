@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
-// Modified 2026-12-04 by chang797 for upstream review.
 
 #if os(iOS)
+import AVFoundation
 import CoreGraphics
 import Darwin
 import Foundation
 import Network
 import SwiftUI
 import UIKit
-import AVFoundation
 
 #if canImport(NinebotDashCore)
 import NinebotDashCore
@@ -25,27 +24,86 @@ final class DashboardPreviewStore: ObservableObject {
 
 /// Dedicated non-MainActor offscreen rendering & streaming loop so lock-screen/background
 /// frames keep running smoothly with clean actor isolation.
-private final class NavigationVoiceCoach {
+
+private final class NavigationVoiceCoach: NSObject, AVSpeechSynthesizerDelegate {
+    /// Owns every AVAudioSession mutation. Ducks other audio only while a line is actually
+    /// speaking, and reliably restores the rider's music when the line ends.
+    ///
+    /// Key iOS gotcha: `.duckOthers` is only reliably released by RE-ISSUING `setCategory`
+    /// WITHOUT the `.duckOthers` option. Calling `setActive(false)` alone frequently leaves
+    /// the music ducked. (Pattern adopted from Mostiiima/NinebotDash-VoiceiOS.)
+    private final class AudioSessionDucker {
+        private let session = AVAudioSession.sharedInstance()
+        private var ducked = false
+        private var restoreWork: DispatchWorkItem?
+        private let restoreQueue = DispatchQueue(label: "NinebotDash.voice.restore", qos: .userInitiated)
+        // 300 ms debounce so back-to-back lines don't re-toggle the category.
+        private static let restoreDelay: TimeInterval = 0.3
+
+        func duck() {
+            restoreWork?.cancel()
+            restoreWork = nil
+            if ducked { return }
+            do {
+                try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+                try session.setActive(true)
+                ducked = true
+            } catch {
+                ducked = false
+            }
+        }
+
+        func unduck() {
+            guard ducked else { return }
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.ducked = false
+                // Clear the .duckOthers bit via a fresh setCategory — this is what restores music.
+                try? self.session.setCategory(.playback, mode: .spokenAudio, options: [])
+                try? self.session.setActive(false, options: .notifyOthersOnDeactivation)
+            }
+            restoreWork = work
+            restoreQueue.asyncAfter(deadline: .now() + Self.restoreDelay, execute: work)
+        }
+
+        func forceRelease() {
+            restoreWork?.cancel()
+            restoreWork = nil
+            guard ducked else { return }
+            ducked = false
+            try? session.setCategory(.playback, mode: .spokenAudio, options: [])
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
     private let synthesizer = AVSpeechSynthesizer()
+    private let ducker = AudioSessionDucker()
     private var enabled = false
+    private var currentUtterance: AVSpeechUtterance?
+    private var observersRegistered = false
     private var lastManeuver = ""
     private var lastDistance = Double.infinity
     private var spokenThresholds = Set<Int>()
     private var lastSpokenKey = ""
     private var lastSpokenAt = 0.0
 
+    override init() {
+        super.init()
+        synthesizer.delegate = self
+    }
+
     func start() {
         enabled = true
         reset()
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-        try? session.setActive(true)
+        registerObserversIfNeeded()
     }
 
     func stop() {
         enabled = false
         synthesizer.stopSpeaking(at: .immediate)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        currentUtterance = nil
+        // Music may still be ducked if a line was mid-flight; release it now.
+        ducker.forceRelease()
         reset()
     }
 
@@ -88,7 +146,57 @@ private final class NavigationVoiceCoach {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
         utterance.rate = 0.50
+        currentUtterance = utterance
+        ducker.duck()               // duck music for THIS line
         synthesizer.speak(utterance)
+    }
+
+    // MARK: - AVSpeechSynthesizerDelegate
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        finish(utterance)
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        finish(utterance)
+    }
+
+    private func finish(_ utterance: AVSpeechUtterance) {
+        guard currentUtterance === utterance else { return }   // ignore stale callbacks
+        currentUtterance = nil
+        // Line done (or interrupted) — release the duck so music comes back.
+        ducker.unduck()
+    }
+
+    // MARK: - Interruption handling
+
+    /// If another app (a phone call, Siri) interrupts mid-utterance, iOS cancels our speech but
+    /// can leave the duck applied. Force-release so the rider's music recovers.
+    private func registerObserversIfNeeded() {
+        guard !observersRegistered else { return }
+        observersRegistered = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleInterruption(_:)),
+            name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance()
+        )
+    }
+
+    @objc private func handleInterruption(_ notification: Notification) {
+        guard let info = notification.userInfo,
+              let typeRaw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+        switch type {
+        case .began:
+            // Explicit stop (not just clearing current) — otherwise the interrupted utterance's
+            // didCancel hits the identity guard, returns early, and the duck is never released.
+            synthesizer.stopSpeaking(at: .immediate)
+            currentUtterance = nil
+            ducker.forceRelease()
+        case .ended:
+            ducker.unduck()
+        @unknown default:
+            break
+        }
     }
 }
 
@@ -110,9 +218,8 @@ private final class RenderPipeline {
     private let smartBMSClient: SmartBMSBLEClient
     private let bleTransport: CoreBluetoothTransport
     private let navEngine: CyclingNavigationEngine
-    private let tileProcessor: DarkMapTileProcessor
-    /// Turn-by-turn voice guidance (TTS). Ducks other audio while speaking.
     private let navigationVoiceCoach = NavigationVoiceCoach()
+    private let tileProcessor: DarkMapTileProcessor
     /// Amap weather + rain alert (Spec §5.2); reuses the rider's navigation Amap Key.
     private let weatherService = AmapWeatherService(client: AmapWebServiceClient())
     /// Demo-mode rain alert anchor so the shared banner can be previewed without a Key.
@@ -140,6 +247,7 @@ private final class RenderPipeline {
     private var amapKey: String = ""
     private var darkMapBackdropEnabled: Bool = true
     private var navSimpleModeEnabled: Bool = false
+    private var navNorthUp: Bool = false
     private var weatherAlertEnabled: Bool = true
     private var nitroConfig: NitroBoostConfig = .default
     private var wasNitroActive: Bool = false
@@ -161,8 +269,6 @@ private final class RenderPipeline {
     private var lastBLEDiagLogUptime: Double = 0
     private var lastNinebotYieldMode: Bool = false
     private var loggedXiaohaBgHold: Bool = false
-    private var lastSnapshot: TelemetrySnapshot?
-    private var wasStreamerReady: Bool = false
 
     private var pendingPreviewImage: CGImage?
     private var isDeliveringPreview: Bool = false
@@ -221,6 +327,7 @@ private final class RenderPipeline {
         amapKey: String? = nil,
         darkMapBackdropEnabled: Bool? = nil,
         navSimpleModeEnabled: Bool? = nil,
+        navNorthUpEnabled: Bool? = nil,
         weatherAlertEnabled: Bool? = nil,
         nitroConfig: NitroBoostConfig? = nil
     ) {
@@ -251,6 +358,7 @@ private final class RenderPipeline {
             if let amapKey { self.amapKey = amapKey }
             if let darkMapBackdropEnabled { self.darkMapBackdropEnabled = darkMapBackdropEnabled }
             if let navSimpleModeEnabled { self.navSimpleModeEnabled = navSimpleModeEnabled }
+            if let navNorthUpEnabled { self.navNorthUp = navNorthUpEnabled }
             if let weatherAlertEnabled { self.weatherAlertEnabled = weatherAlertEnabled }
             if let nitroConfig { self.nitroConfig = nitroConfig }
         }
@@ -282,12 +390,14 @@ private final class RenderPipeline {
         }
     }
 
+    /// Starts turn-by-turn voice guidance from the render loop's TTS coach.
     func startVoiceGuidance() {
         queue.async { [weak self] in
             self?.navigationVoiceCoach.start()
         }
     }
 
+    /// Stops turn-by-turn voice guidance and releases the audio session.
     func stopVoiceGuidance() {
         queue.async { [weak self] in
             self?.navigationVoiceCoach.stop()
@@ -306,9 +416,6 @@ private final class RenderPipeline {
         queue.async { [weak self] in
             guard let self, self.isTimerPaused != paused else { return }
             self.isTimerPaused = paused
-            if !paused {
-                self.frameGate.reset()
-            }
             self.rebuildTimerOnQueue()
         }
     }
@@ -340,24 +447,14 @@ private final class RenderPipeline {
         var curWeatherAlert = true
         var curNitroCfg = NitroBoostConfig.default
         var curDemoNitroState = "auto"
-        let (curTheme, curModel, curDemo, curDemoNav, curDemoTire, curRangeMode, curPreferBLE, curCtrlCfg, curBmsCfg, curMaxScale, curStreaming, curAntiPreempt, curForeground, curTarget, curBat, curChg, curBatCfg, curXiaoha, curAmapKey, curDarkMap, curSimpleNav) = lock.withLock {
+        let (curTheme, curModel, curDemo, curDemoNav, curDemoTire, curRangeMode, curPreferBLE, curCtrlCfg, curBmsCfg, curMaxScale, curStreaming, curAntiPreempt, curForeground, curTarget, curBat, curChg, curBatCfg, curXiaoha, curAmapKey, curDarkMap, curSimpleNav, curNorthUp) = lock.withLock {
             curWeatherAlert = weatherAlertEnabled
             curNitroCfg = nitroConfig
             curDemoNitroState = demoNitroState
-            return (theme, dashboardModel, demoMode, demoNavigationEnabled, demoTirePressureEnabled, ninebotRangeMode, preferBLE, controllerConfig, bmsConfig, maxScaleKmh, streaming, antiPreemptKeepalive, appForeground, targetIP, batteryLevel, isCharging, batterySettings, xiaohaReading, amapKey, darkMapBackdropEnabled, navSimpleModeEnabled)
+            return (theme, dashboardModel, demoMode, demoNavigationEnabled, demoTirePressureEnabled, ninebotRangeMode, preferBLE, controllerConfig, bmsConfig, maxScaleKmh, streaming, antiPreemptKeepalive, appForeground, targetIP, batteryLevel, isCharging, batterySettings, xiaohaReading, amapKey, darkMapBackdropEnabled, navSimpleModeEnabled, navNorthUp)
         }
         let hasHTTPStream = previewServer.hasActiveStreamClients
-        let streamerReady = curStreaming && streamer.acceptsVideoFrames
-        if streamerReady && !wasStreamerReady {
-            frameGate.reset()
-        }
-        wasStreamerReady = streamerReady
-        if !BackgroundPowerPolicy.shouldRunRenderLoop(
-            appForeground: curForeground,
-            isStreaming: curStreaming,
-            streamerAcceptsVideoFrames: streamerReady,
-            hasHTTPStreamClients: hasHTTPStream
-        ) {
+        if !curForeground && !curStreaming && !hasHTTPStream {
             return
         }
         let stats = streamer.stats
@@ -529,15 +626,10 @@ private final class RenderPipeline {
                 isActive: true,
                 levelPercent: 82.0,
                 intensity: 1.0,
-                isFactorySource: false,
-                colorId: curNitroCfg.colorPreset.rawValue,
-                strobeDelaySec: curNitroCfg.strobeDelaySec
+                isFactorySource: false
             )
         } else if curDemo && curDemoNitroState == "off" {
-            snap.nitro = NitroReading(
-                colorId: curNitroCfg.colorPreset.rawValue,
-                strobeDelaySec: curNitroCfg.strobeDelaySec
-            )
+            snap.nitro = NitroReading()
         } else {
             snap.nitro = nitroReading
         }
@@ -591,29 +683,19 @@ private final class RenderPipeline {
             let navSessionActive = navStatusNow == .planning
                 || navStatusNow == .navigating
                 || navStatusNow == .rerouting
-            let fullScreenMap = curTheme.capabilities.usesFullScreenMap
-            let effectiveSimpleNav = curSimpleNav && !fullScreenMap
-            let wantsMapTiles = curTheme.capabilities.usesMapBackdrop
-                && (fullScreenMap || (navSessionActive && !effectiveSimpleNav && curDarkMap))
-            if wantsMapTiles, let tileGcj = tileQueryGcj, !curAmapKey.isEmpty {
-                let tileStyle: MapTileStyleMode = (fullScreenMap && curTheme.isLightAppearance)
-                    ? .originalDaylight
-                    : .darkCockpit
+            if curTheme.capabilities.usesMapBackdrop, navSessionActive, !curSimpleNav, curDarkMap, let tileGcj = tileQueryGcj, !curAmapKey.isEmpty {
                 let tile = tileProcessor.resolveTile(
                     for: tileGcj,
                     apiKey: curAmapKey,
-                    enabled: true,
-                    uptime: now,
-                    styleMode: tileStyle,
-                    fullScreenCoverage: fullScreenMap
+                    enabled: curDarkMap,
+                    uptime: now
                 )
                 renderer.setDynamicMapBackdrop(tile?.image)
                 if let tile {
                     tileAlign = NavigationTileAlignment(
                         zoom: tile.cell.zoom,
                         centerWorldPx: tile.cell.centerWorldPx,
-                        token: tile.token,
-                        tileSizePx: tile.tileSizePx
+                        token: tile.token
                     )
                 }
             } else {
@@ -627,29 +709,18 @@ private final class RenderPipeline {
                 uptime: now,
                 tileAlignment: tileAlign,
                 fixUptime: liveCoord?.fixUptime,
-                simpleMode: effectiveSimpleNav
+                simpleMode: curSimpleNav,
+                northUp: curNorthUp
             )
-            // Feed live HUD state to the voice coach (ducks other audio while speaking).
             navigationVoiceCoach.update(state: navOut.hudState, now: now)
             if navOut.hudState.status == .arrived {
                 let arrivedDestination = navOut.hudState.destinationName
                 let travelMode = navOut.hudState.travelMode
                 navEngine.stopNavigation()
-                if !fullScreenMap {
-                    tileProcessor.clearCache()
-                    renderer.setDynamicMapBackdrop(nil)
-                }
-                let idleHud = navEngine.update(
-                    wgs84Point: wgsPt,
-                    gpsAccuracyMeters: liveCoord?.accuracyMeters ?? snap.gpsAccuracyMeters,
-                    headingDegrees: liveCoord?.courseDegrees ?? snap.headingDegrees,
-                    speedKmh: snap.speedKmh,
-                    uptime: now,
-                    tileAlignment: fullScreenMap ? tileAlign : nil,
-                    fixUptime: liveCoord?.fixUptime,
-                    simpleMode: effectiveSimpleNav
-                ).hudState
-                snap.navigation = fullScreenMap ? idleHud : NavigationHUDState(travelMode: travelMode)
+                tileProcessor.clearCache()
+                renderer.setDynamicMapBackdrop(nil)
+                let idleHud = NavigationHUDState(travelMode: travelMode)
+                snap.navigation = idleHud
                 lastReportedNavStatus = .idle
                 lastReportedNavUptime = now
                 frameGate.reset()
@@ -712,31 +783,26 @@ private final class RenderPipeline {
             let hz = activeDirectSpeedHz
             let ageMs = (bleSpeedAgeSec ?? 0) * 1000.0
             let pwrStr = TelemetrySnapshot.formatPower(snap.vehiclePowerWatts, compact: true)
-            let gearSuffix: String = {
-                guard snap.vehicleGear.hasData, let raw = snap.vehicleGear.rawValue else { return "" }
-                return " | 档位=\(snap.vehicleGear.label)(\(raw))"
-            }()
             if isExtCtrlDiag {
                 let comp = compensatedSpeedForDiag ?? rawBLE
                 let msg = String(
-                    format: "外控 实时遥测：原始=%.1f -> 补偿=%.1f | 仪表=%.1f km/h | GPS=%.1f aFwd=%+.2fm/s² | 刷新=%.1fHz (%.0fms前) | 功率=%@%@",
-                    rawBLE, comp, snap.speedKmh, diagRawGpsKmh, diagForwardAccelMps2, hz, ageMs, pwrStr, gearSuffix
+                    format: "外控 实时遥测：原始=%.1f -> 补偿=%.1f | 仪表=%.1f km/h | GPS=%.1f aFwd=%+.2fm/s² | 刷新=%.1fHz (%.0fms前) | 功率=%@",
+                    rawBLE, comp, snap.speedKmh, diagRawGpsKmh, diagForwardAccelMps2, hz, ageMs, pwrStr
                 )
                 onDiagnosticLog?(msg, "CTRL")
             } else {
                 let msg = String(
-                    format: "BLE 实时遥测：原始=%.1f | 仪表=%.1f km/h | 车速刷新=%.1fHz (%.0fms前) | 功率=%@%@",
-                    rawBLE, snap.speedKmh, hz, ageMs, pwrStr, gearSuffix
+                    format: "BLE 实时遥测：原始=%.1f | 仪表=%.1f km/h | 车速刷新=%.1fHz (%.0fms前) | 功率=%@",
+                    rawBLE, snap.speedKmh, hz, ageMs, pwrStr
                 )
                 onDiagnosticLog?(msg, "BLE")
             }
         }
 
-        lastSnapshot = snap
-
-        let needHTTPJPEG = hasHTTPStream && (now - lastHTTPPreviewEncodeUptime) >= 0.065
-        let needHTTPStatus = hasHTTPStream && (now - lastHTTPStatusUpdateUptime) >= 0.25
-        let shouldSendNinebot = streamerReady && frameGate.shouldSend(
+        let httpJPEGInterval: Double = hasHTTPStream ? 0.065 : 1.0
+        let needHTTPJPEG = (now - lastHTTPPreviewEncodeUptime) >= httpJPEGInterval
+        let needHTTPStatus = (now - lastHTTPStatusUpdateUptime) >= 0.25
+        let shouldSendNinebot = curStreaming && frameGate.shouldSend(
             snapshot: snap,
             theme: curTheme,
             uptime: now,
@@ -769,16 +835,38 @@ private final class RenderPipeline {
         }
 
         if needHTTPJPEG || needHTTPStatus {
-            let payload = makePreviewStatusPayloadOnQueue(
-                snap: snap,
-                stats: stats,
-                curTheme: curTheme,
-                curDemo: curDemo,
-                curDemoNav: curDemoNav,
-                curDemoTire: curDemoTire,
-                curDemoNitroState: curDemoNitroState,
-                curNitroColor: curNitroCfg.colorPreset.rawValue,
-                curTarget: curTarget
+            let payload = PreviewStatusPayload(
+                theme: curTheme.rawValue,
+                demoMode: curDemo,
+                demoNavEnabled: curDemoNav,
+                demoTirePressureEnabled: curDemoTire,
+                demoNitroState: curDemoNitroState,
+                nitroActive: snap.nitro.isActive,
+                speedKmh: snap.speedKmh,
+                maxSpeedKmh: snap.maxSpeedKmh,
+                tripDistanceKm: snap.tripDistanceKm,
+                leanAngleDeg: snap.leanAngleDeg,
+                vehiclePowerWatts: snap.vehiclePowerWatts,
+                vehicleBatteryPercent: snap.vehicleBatteryPercent,
+                vehicleBatteryVoltage: snap.vehicleBatteryVoltage,
+                batterySource: snap.batterySourceKind.rawValue,
+                batteryEstimated: snap.batteryIsEstimated,
+                vehicleRangeKm: snap.vehicleRangeKm,
+                frontTireBar: snap.tirePressure.frontPressureBar,
+                rearTireBar: snap.tirePressure.rearPressureBar,
+                frontTireTempC: snap.tirePressure.frontTemperatureC,
+                rearTireTempC: snap.tirePressure.rearTemperatureC,
+                bleConnected: snap.bleConnected,
+                telemetrySource: snap.telemetrySource.rawValue,
+                ninebotRunning: stats.isRunning,
+                ninebotConnected: stats.isConnected,
+                ninebotStatus: stats.isRunning ? stats.statusText : "未推流（HTTP 预览中）",
+                ninebotTargetIP: curTarget,
+                currentFps: stats.currentFps,
+                currentKbps: stats.currentKbps,
+                framesSent: stats.framesSent,
+                localIP: cachedLocalIP,
+                httpPort: previewServer.port
             )
 
             if needHTTPJPEG, let cg = cgImage, let jpg = renderer.encodeJPEG(from: cg, quality: 0.78) {
@@ -790,261 +878,6 @@ private final class RenderPipeline {
                 previewServer.updateStatus(payload)
             }
         }
-    }
-
-    /// Renders a fresh JPEG on demand for `GET /frame.jpg` when 0 MJPEG `/stream` clients are active,
-    /// avoiding periodic background rendering/encoding when nobody is watching the HTTP preview.
-    func renderOnDemandJPEG() -> Data? {
-        queue.sync {
-            let now = ProcessInfo.processInfo.systemUptime
-            let (curTheme, curModel) = lock.withLock { (theme, dashboardModel) }
-            let stats = streamer.stats
-            let snap = onDemandSnapshotOnQueue(now: now, stats: stats)
-            guard let pb = renderer.renderPixelBuffer(
-                snapshot: snap,
-                theme: curTheme,
-                screenProfile: curModel.screenProfile
-            ),
-                  let cg = renderer.makeCGImage(from: pb),
-                  let jpg = renderer.encodeJPEG(from: cg, quality: 0.78) else {
-                return nil
-            }
-            lastHTTPPreviewEncodeUptime = now
-            return jpg
-        }
-    }
-
-    /// Builds a fresh status payload on demand for `GET /api/status` when 0 MJPEG `/stream` clients are active.
-    func buildOnDemandStatus() -> PreviewStatusPayload {
-        queue.sync {
-            let now = ProcessInfo.processInfo.systemUptime
-            var curDemoNitroState = "auto"
-            var curNitroColor = NitroColorPreset.purple.rawValue
-            let (curTheme, curDemo, curDemoNav, curDemoTire, curTarget) = lock.withLock {
-                curDemoNitroState = demoNitroState
-                curNitroColor = nitroConfig.colorPreset.rawValue
-                return (theme, demoMode, demoNavigationEnabled, demoTirePressureEnabled, targetIP)
-            }
-            let stats = streamer.stats
-            let snap = onDemandSnapshotOnQueue(now: now, stats: stats)
-            if now - lastLocalIPRefreshUptime >= 5.0 {
-                lastLocalIPRefreshUptime = now
-                cachedLocalIP = LocalNetworkAddress.preferredIPv4()
-            }
-            lastHTTPStatusUpdateUptime = now
-            return makePreviewStatusPayloadOnQueue(
-                snap: snap,
-                stats: stats,
-                curTheme: curTheme,
-                curDemo: curDemo,
-                curDemoNav: curDemoNav,
-                curDemoTire: curDemoTire,
-                curDemoNitroState: curDemoNitroState,
-                curNitroColor: curNitroColor,
-                curTarget: curTarget
-            )
-        }
-    }
-
-    private func onDemandSnapshotOnQueue(
-        now: Double,
-        stats: NinebotStreamStats
-    ) -> TelemetrySnapshot {
-        let (curDemo, curDemoNav, curDemoTire, curRangeMode, curPreferBLE, curCtrlCfg, curBmsCfg, curMaxScale, curBat, curChg, curBatCfg, curXiaoha, curSimpleNav, curForeground, curStreaming, curWeatherAlert, curAmapKey) = lock.withLock {
-            (demoMode, demoNavigationEnabled, demoTirePressureEnabled, ninebotRangeMode, preferBLE, controllerConfig, bmsConfig, maxScaleKmh, batteryLevel, isCharging, batterySettings, xiaohaReading, navSimpleModeEnabled, appForeground, streaming, weatherAlertEnabled, amapKey)
-        }
-        var snap: TelemetrySnapshot
-        let resolvedBat: ResolvedBatteryState
-        if curDemo {
-            snap = simulator.advance(
-                dt: 0.016,
-                dashboardConnected: stats.isConnected,
-                batteryLevel: curBat >= 0 ? curBat : 0.85,
-                navSimpleMode: curSimpleNav,
-                includeNavigation: curDemoNav,
-                includeTirePressure: curDemoTire
-            )
-            snap.maxScaleKmh = curMaxScale
-            snap.isCharging = curChg
-            resolvedBat = batteryResolver.resolve(
-                isDemoMode: true,
-                demoPercent: snap.vehicleBatteryPercent,
-                demoVoltage: snap.vehicleBatteryVoltage,
-                bleConnected: false,
-                bleBatteryPercent: nil,
-                bleVoltageVolts: nil,
-                blePowerWatts: nil,
-                xiaohaReading: nil,
-                config: curBatCfg,
-                uptime: now
-            )
-        } else {
-            let baseSnap = sensorProvider.currentSnapshot(
-                dashboardConnected: stats.isConnected,
-                maxScaleKmh: curMaxScale,
-                batteryLevel: curBat,
-                isCharging: curChg
-            )
-            let bleConnected = bleClient.state.isConnected
-            let ble = bleClient.telemetry
-            let ctrlConnected = externalControllerClient.state.isConnected
-            let ctrl = externalControllerClient.telemetry
-            let bmsStateSnapshot = smartBMSClient.state
-            let bmsConnected = bmsStateSnapshot.isConnected
-            let bmsTel = smartBMSClient.telemetry
-            let bmsPowerFallback: Double? = (curBmsCfg.enabled && curBmsCfg.usePowerFallbackWhenNoVehicleOrController && bmsConnected)
-                ? bmsTel.dischargePowerWatts
-                : nil
-            var tempHistory = bleSpeedHistory
-            var tempHistoryAt = lastBLEHistoryAt
-            let arb = TelemetrySourceArbiter.merge(
-                baseGpsSnapshot: baseSnap,
-                nowUptime: now,
-                preferNinebotBLE: curPreferBLE,
-                ninebotConnected: bleConnected,
-                ninebotTelemetry: ble,
-                ninebotSpeedHz: bleClient.speedPollHz,
-                ninebotRangeMode: curRangeMode,
-                controllerEnabled: curCtrlCfg.enabled,
-                useControllerSpeed: curCtrlCfg.useControllerSpeed,
-                controllerConnected: ctrlConnected,
-                controllerTelemetry: ctrl,
-                controllerSpeedHz: externalControllerClient.speedPollHz,
-                controllerImuDeltaKmh: 0,
-                bmsPowerFallbackWatts: bmsPowerFallback,
-                bmsPeakPowerWatts: bmsPowerFallback != nil ? bmsTel.peakPowerWatts : 0,
-                bmsPeakRegenWatts: bmsPowerFallback != nil ? bmsTel.peakRegenWatts : 0,
-                speedHistory: &tempHistory,
-                lastHistoryUptime: &tempHistoryAt
-            )
-            snap = arb.snapshot
-            let bmsDevName: String? = {
-                if case .connected(let name) = bmsStateSnapshot { return name }
-                return curBmsCfg.deviceNameHint.isEmpty ? nil : curBmsCfg.deviceNameHint
-            }()
-            let allowXiaohaBgHold = !curForeground && (curStreaming || bleTransport.isXiaohaBackgroundScanRestricted)
-            resolvedBat = batteryResolver.resolve(
-                isDemoMode: false,
-                demoPercent: nil,
-                demoVoltage: nil,
-                bleConnected: arb.effectiveBleConnectedForBattery,
-                bleBatteryPercent: arb.effectiveBleBatteryPercent,
-                bleVoltageVolts: arb.effectiveBleVoltageVolts,
-                blePowerWatts: arb.effectiveBlePowerWatts,
-                xiaohaReading: curXiaoha,
-                config: curBatCfg,
-                uptime: now,
-                allowStaleXiaohaHold: allowXiaohaBgHold,
-                bmsEnabled: curBmsCfg.enabled,
-                bmsConnected: bmsConnected,
-                bmsTelemetry: bmsTel,
-                bmsDeviceName: bmsDevName
-            )
-        }
-        snap.vehicleBatteryPercent = resolvedBat.percent
-        snap.vehicleBatteryVoltage = resolvedBat.voltageVolts
-        snap.batterySourceKind = resolvedBat.sourceKind
-        snap.batteryNominalVoltage = resolvedBat.nominalVoltage
-        snap.batteryIsEstimated = resolvedBat.isEstimated
-        if !curDemo {
-            if navEngine.currentStatus != .idle {
-                let liveCoord = sensorProvider.latestCoordinate
-                let wgsPt = liveCoord.map { NavigationGeoPoint(latitude: $0.latitude, longitude: $0.longitude) }
-                let navOut = navEngine.update(
-                    wgs84Point: wgsPt,
-                    gpsAccuracyMeters: liveCoord?.accuracyMeters ?? snap.gpsAccuracyMeters,
-                    headingDegrees: liveCoord?.courseDegrees ?? snap.headingDegrees,
-                    speedKmh: snap.speedKmh,
-                    uptime: now,
-                    tileAlignment: nil,
-                    fixUptime: liveCoord?.fixUptime,
-                    simpleMode: curSimpleNav
-                )
-                if navOut.hudState.status == .arrived {
-                    let arrivedDestination = navOut.hudState.destinationName
-                    let travelMode = navOut.hudState.travelMode
-                    navEngine.stopNavigation()
-                    tileProcessor.clearCache()
-                    renderer.setDynamicMapBackdrop(nil)
-                    snap.navigation = NavigationHUDState(travelMode: travelMode)
-                    lastReportedNavStatus = .idle
-                    lastReportedNavUptime = now
-                    frameGate.reset()
-                    onNavigationArrived?(arrivedDestination)
-                } else {
-                    snap.navigation = navOut.hudState
-                    if navOut.shouldRequestReroute, let gcj = navOut.currentGcj02 {
-                        onRequestReroute?(gcj)
-                    }
-                }
-            }
-            if !curAmapKey.isEmpty && curWeatherAlert {
-                snap.weather = weatherService.current
-            }
-        } else if curWeatherAlert {
-            if demoWeatherSinceSec <= 0 {
-                demoWeatherSinceSec = snap.timestamp.timeIntervalSinceReferenceDate
-            }
-            snap.weather = WeatherReading(
-                conditionText: "多云",
-                temperatureC: 18,
-                rainAlert: WeatherReading.alertRainLater,
-                alertText: "今天白天有小雨 · 记得带雨具",
-                alertSinceSec: demoWeatherSinceSec
-            )
-        }
-        lastSnapshot = snap
-        return snap
-    }
-
-    private func makePreviewStatusPayloadOnQueue(
-        snap: TelemetrySnapshot,
-        stats: NinebotStreamStats,
-        curTheme: DashboardTheme,
-        curDemo: Bool,
-        curDemoNav: Bool,
-        curDemoTire: Bool,
-        curDemoNitroState: String,
-        curNitroColor: String,
-        curTarget: String
-    ) -> PreviewStatusPayload {
-        PreviewStatusPayload(
-            theme: curTheme.rawValue,
-            demoMode: curDemo,
-            demoNavEnabled: curDemoNav,
-            demoTirePressureEnabled: curDemoTire,
-            demoNitroState: curDemoNitroState,
-            nitroColor: curNitroColor,
-            nitroActive: snap.nitro.isActive,
-            speedKmh: snap.speedKmh,
-            maxSpeedKmh: snap.maxSpeedKmh,
-            tripDistanceKm: snap.tripDistanceKm,
-            leanAngleDeg: snap.leanAngleDeg,
-            vehiclePowerWatts: snap.vehiclePowerWatts,
-            vehicleBatteryPercent: snap.vehicleBatteryPercent,
-            vehicleBatteryVoltage: snap.vehicleBatteryVoltage,
-            batterySource: snap.batterySourceKind.rawValue,
-            batteryEstimated: snap.batteryIsEstimated,
-            vehicleRangeKm: snap.vehicleRangeKm,
-            frontTireBar: snap.tirePressure.frontPressureBar,
-            rearTireBar: snap.tirePressure.rearPressureBar,
-            frontTireTempC: snap.tirePressure.frontTemperatureC,
-            rearTireTempC: snap.tirePressure.rearTemperatureC,
-            vehicleGearLabel: snap.vehicleGear.hasData ? snap.vehicleGear.label : nil,
-            vehicleGearRaw: snap.vehicleGear.rawValue,
-            vehicleGearSource: snap.vehicleGear.source.rawValue,
-            bleConnected: snap.bleConnected,
-            telemetrySource: snap.telemetrySource.rawValue,
-            ninebotRunning: stats.isRunning,
-            ninebotConnected: stats.isConnected,
-            ninebotStatus: stats.isRunning ? stats.statusText : "未推流（HTTP 预览中）",
-            ninebotTargetIP: curTarget,
-            currentFps: stats.currentFps,
-            currentKbps: stats.currentKbps,
-            framesSent: stats.framesSent,
-            localIP: cachedLocalIP,
-            httpPort: previewServer.port
-        )
     }
 
     /// Latest-frame-wins MainActor preview delivery so slow UI frames never build up a stale backlog.
@@ -1074,71 +907,16 @@ private final class RenderPipeline {
     }
 }
 
-/// Publish one snapshot for a burst of advertisements. Only the open picker observes it.
-@MainActor
-final class AccessoryDeviceScan: ObservableObject {
-    @Published private(set) var snapshot = AccessoryScanResults()
-    private var results: AccessoryScanResults?
-    private var pendingUpdate: Task<Void, Never>?
-
-    func start(matching: @escaping (BLEDiscoveredDevice) -> Bool = { _ in false }) {
-        guard results == nil else { return }
-        snapshot = AccessoryScanResults(matching: matching)
-        results = snapshot
-    }
-
-    func stop() {
-        pendingUpdate?.cancel()
-        pendingUpdate = nil
-        results = nil
-    }
-
-    func receive(_ device: BLEDiscoveredDevice) {
-        guard results?.record(device) == true, pendingUpdate == nil else { return }
-        pendingUpdate = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
-            guard let self, !Task.isCancelled, let results = self.results else { return }
-            self.snapshot = results
-            self.pendingUpdate = nil
-        }
-    }
-}
-
 @MainActor
 final class DashboardController: ObservableObject {
+    private var themeBeforeNavigation: DashboardTheme?
+
     @Published var selectedTheme: DashboardTheme = .cyberSport {
         didSet {
             UserDefaults.standard.set(selectedTheme.rawValue, forKey: "nd_theme")
             pipeline.update(theme: selectedTheme)
-            syncGearPollingModeToBLEClient()
             syncTFTNaviThemeToBLEClient(forceSend: false)
         }
-    }
-
-    private var bleGearDiagnosticProbeActive: Bool = false
-    private var lastAppliedGearPollingMode: NinebotGearPollingMode?
-
-    /// Temporarily enables standard gear polling while the user expands "高级车型参数" in BLE settings.
-    func setBLEGearDiagnosticProbeActive(_ active: Bool) {
-        guard bleGearDiagnosticProbeActive != active else { return }
-        bleGearDiagnosticProbeActive = active
-        syncGearPollingModeToBLEClient()
-    }
-
-    /// Resolves and applies demand-driven `DIS 0x01:0x09` polling mode (`.off` for non-gear themes
-    /// or whenever an external controller already supplies live gear).
-    private func syncGearPollingModeToBLEClient() {
-        let ctrlSuppliesGear = externalControllerConfig.enabled
-            && controllerState.isConnected
-            && (controllerTelemetry.gear.map { VehicleGearReading.fromExternalControllerRaw($0).hasData } ?? false)
-        let mode = NinebotBLETelemetryClient.resolveGearPollingMode(
-            themeCapabilities: selectedTheme.capabilities,
-            diagnosticProbeActive: bleGearDiagnosticProbeActive,
-            externalControllerSuppliesGear: ctrlSuppliesGear
-        )
-        guard mode != lastAppliedGearPollingMode else { return }
-        lastAppliedGearPollingMode = mode
-        bleClient.setGearPollingMode(mode)
     }
 
     /// User-starred themes (pinned to the front of the home strip, filterable in the gallery).
@@ -1214,7 +992,7 @@ final class DashboardController: ObservableObject {
                 let cleanedIP = targetIP.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !cleanedIP.isEmpty || dashboardModel.brand == .zeeho {
                     pipeline.resetFrameGate()
-                    activeStreamStartGen = streamer.start(targetIP: cleanedIP, model: dashboardModel, fps: targetFps)
+                    streamer.start(targetIP: cleanedIP, model: dashboardModel, fps: targetFps)
                 }
             }
         }
@@ -1275,40 +1053,8 @@ final class DashboardController: ObservableObject {
             guard oldValue != nitroAlgorithmCooldownEnabled else { return }
             UserDefaults.standard.set(nitroAlgorithmCooldownEnabled, forKey: "nd_nitro_cooldown")
             syncNitroConfigToPipeline()
-            appendLog("算法氮气蓄力冷却已\(nitroAlgorithmCooldownEnabled ? "开启（蓄力满格爆发/静置3s回充）" : "关闭（无限爆发模式）")", category: "NOS")
+            appendLog("算法氮气蓄力冷却已\(nitroAlgorithmCooldownEnabled ? "开启（5秒消耗/巡航回收回充）" : "关闭（无限爆发无冷却）")", category: "NOS")
         }
-    }
-
-    @Published var nitroColorPreset: NitroColorPreset = .purple {
-        didSet {
-            guard oldValue != nitroColorPreset else { return }
-            UserDefaults.standard.set(nitroColorPreset.rawValue, forKey: "nd_nitro_color")
-            syncNitroConfigToPipeline()
-            appendLog("氮气特效配色切换为：\(nitroColorPreset.displayName)", category: "NOS")
-        }
-    }
-
-    @Published var nitroStrobeDelaySec: Double = NitroBoostConfig.defaultStrobeDelaySec {
-        didSet {
-            let snapped = min(
-                max((nitroStrobeDelaySec * 10.0).rounded() / 10.0, NitroBoostConfig.minStrobeDelaySec),
-                NitroBoostConfig.maxStrobeDelaySec
-            )
-            if abs(snapped - nitroStrobeDelaySec) > 1e-6 {
-                nitroStrobeDelaySec = snapped
-                return
-            }
-            guard abs(oldValue - nitroStrobeDelaySec) > 1e-6 else { return }
-            UserDefaults.standard.set(nitroStrobeDelaySec, forKey: "nd_nitro_strobe_delay_sec")
-            syncNitroConfigToPipeline()
-        }
-    }
-
-    func logNitroStrobeDelayChange() {
-        let label = nitroStrobeDelaySec <= 0.01
-            ? "立即进入（0.0秒）"
-            : String(format: "%.1f 秒", nitroStrobeDelaySec)
-        appendLog("氮气爆闪延迟调整为：\(label)", category: "NOS")
     }
 
     private var demoNitroPreviewState: String = "auto"
@@ -1318,9 +1064,7 @@ final class DashboardController: ObservableObject {
             enabled: nitroEnabled,
             mode: nitroMode,
             sensitivity: nitroSensitivity,
-            algorithmCooldownEnabled: nitroAlgorithmCooldownEnabled,
-            colorPreset: nitroColorPreset,
-            strobeDelaySec: nitroStrobeDelaySec
+            algorithmCooldownEnabled: nitroAlgorithmCooldownEnabled
         )
     }
 
@@ -1357,21 +1101,6 @@ final class DashboardController: ObservableObject {
         didSet { UserDefaults.standard.set(keepAliveEnabled, forKey: "nd_keep_alive") }
     }
 
-    @Published var powerSavingEnabled: Bool = true {
-        didSet {
-            guard oldValue != powerSavingEnabled else { return }
-            UserDefaults.standard.set(powerSavingEnabled, forKey: "nd_power_saving")
-            streamer.setPowerSavingEnabled(powerSavingEnabled)
-            syncBackgroundPowerState()
-            appendLog(
-                powerSavingEnabled
-                    ? "省电模式已开启（无心跳自动停渲染编码 · 未推流退后台蓝牙低功耗待机）"
-                    : "省电模式已关闭（兼容模式：5 寸无心跳仍继续推流，退后台保持原速蓝牙）",
-                category: "SYS"
-            )
-        }
-    }
-
     @Published var antiPreemptKeepalive: Bool = false {
         didSet {
             UserDefaults.standard.set(antiPreemptKeepalive, forKey: "nd_anti_preempt")
@@ -1390,20 +1119,13 @@ final class DashboardController: ObservableObject {
 
     /// Persisted unlock flag: hides & disables BLE auto-cast and 0x23:0x71 auto-open-screen settings
     /// until the user has completed at least one real BLE connection.
-    @Published var hasEverConnectedBLE: Bool = false {
-        didSet {
-            if oldValue != hasEverConnectedBLE {
-                syncWiFiPollTimer()
-            }
-        }
-    }
+    @Published var hasEverConnectedBLE: Bool = false
 
     /// Switchable feature #1 (iOS): Auto-connect BLE & auto-start casting when dashboard Wi-Fi is detected (default OFF).
     @Published var autoConnectAndCastOnDashboardWiFi: Bool = false {
         didSet {
             guard oldValue != autoConnectAndCastOnDashboardWiFi else { return }
             UserDefaults.standard.set(autoConnectAndCastOnDashboardWiFi, forKey: "nd_auto_cast_on_dash_wifi")
-            syncWiFiPollTimer()
             appendLog("检测到仪表 Wi-Fi 自动连蓝牙并投屏：\(autoConnectAndCastOnDashboardWiFi ? "已开启" : "已关闭")", category: "NINEBOT")
             if autoConnectAndCastOnDashboardWiFi && hasEverConnectedBLE {
                 userManuallyStoppedForWiFiKey = nil
@@ -1426,7 +1148,7 @@ final class DashboardController: ObservableObject {
             UserDefaults.standard.set(bleProjectionTriggerEnabled, forKey: "nd_ble_tft_trigger")
             let effective = hasEverConnectedBLE && bleProjectionTriggerEnabled
             bleClient.configureTFTProjection(enabled: effective, mode: bleProjectionMode)
-            let offStatus = effectiveTFTNaviThemeAppearance != nil ? "已关闭（仍保留仪表字体颜色同步）" : "已关闭（恢复 100% 严格只读）"
+            let offStatus = effectiveTFTNaviThemeAppearance != nil ? "已关闭（仍保留 5 寸字体颜色同步）" : "已关闭（恢复 100% 严格只读）"
             appendLog("BLE 直启 TFT 投屏（0x23:0x71 白名单）：\(effective ? "已开启（\(bleProjectionMode.shortName)）" : offStatus)", category: "BLE")
             if effective && isStreamingToNinebot && bleState.isConnected {
                 bleClient.requestTFTProjectionStart(mode: bleProjectionMode, resetDashboardExit: true)
@@ -1443,21 +1165,21 @@ final class DashboardController: ObservableObject {
         }
     }
 
-    /// Opt-in whitelisted 5-inch / 7-inch TFT projection overlay font color (`0x23:0x06 idx=0xF7`, default `.off` -> strictly read-only).
+    /// Opt-in whitelisted 5-inch TFT projection overlay font color (`0x23:0x06 idx=0xF7`, default `.off` -> strictly read-only).
     @Published var bleTFTNaviThemeMode: NinebotTFTNaviThemeMode = .off {
         didSet {
             guard oldValue != bleTFTNaviThemeMode else { return }
             UserDefaults.standard.set(bleTFTNaviThemeMode.rawValue, forKey: "nd_ble_tft_navi_theme_mode")
             syncTFTNaviThemeToBLEClient(forceSend: true)
             let resolvedText = effectiveTFTNaviThemeAppearance?.displayName ?? "不控制"
-            appendLog("TFT 投屏字体颜色模式切换为：\(bleTFTNaviThemeMode.displayName)（当前目标：\(resolvedText)）", category: "BLE")
+            appendLog("5 寸 TFT 投屏字体颜色模式切换为：\(bleTFTNaviThemeMode.displayName)（当前目标：\(resolvedText)）", category: "BLE")
         }
     }
 
-    /// Effective Ninebot 5-inch / 7-inch TFT overlay font appearance resolved from user mode, vehicle model, strict 0x23 TFT board, and current theme light/dark metadata.
+    /// Effective 5-inch TFT overlay font appearance resolved from user mode, vehicle model, strict 0x23 TFT board, and current theme light/dark metadata.
     var effectiveTFTNaviThemeAppearance: NinebotTFTNaviThemeAppearance? {
         guard hasEverConnectedBLE,
-              dashboardModel.supportsTFTNaviTheme,
+              dashboardModel == .fiveInch,
               vehicleProfile.tftBoard == 0x23 else { return nil }
         return bleTFTNaviThemeMode.resolvedAppearance(forLightTheme: selectedTheme.isLightAppearance)
     }
@@ -1467,7 +1189,6 @@ final class DashboardController: ObservableObject {
     }
 
     @Published var isStreamingToNinebot: Bool = false
-    @Published var httpPreviewEnabled: Bool = false
     @Published var isPreviewServerRunning: Bool = false
     @Published var activeHttpPort: UInt16 = 9888
     @Published var localIP: String = LocalNetworkAddress.preferredIPv4()
@@ -1493,11 +1214,8 @@ final class DashboardController: ObservableObject {
     let previewStore = DashboardPreviewStore()
 
     @Published var bleCredentials: NinebotBLECredentials?
-    @Published var pairedBLECredentials: NinebotBLECredentials?
-    @Published var activeBLECredentialSource: NinebotBLECredentialSource?
     @Published var vehicleProfile: NinebotVehicleProfile = .defaultTwoWheeler
     @Published var bleState: NinebotBLEConnectionState = .disconnected
-    @Published var blePairingState: NinebotBLEPairingState = .idle
     @Published var bleTelemetry = VehicleBLETelemetry()
     @Published var tftProjectionState: NinebotTFTProjectionState = .idle
     @Published var discoveredBLEDevices: [BLEDiscoveredDevice] = []
@@ -1512,13 +1230,13 @@ final class DashboardController: ObservableObject {
     @Published var externalControllerConfig: ExternalControllerConfig = .default
     @Published var controllerState: ExternalControllerConnectionState = .disconnected
     @Published var controllerTelemetry = ExternalControllerTelemetry()
-    let controllerDeviceScan = AccessoryDeviceScan()
+    @Published var discoveredControllerDevices: [BLEDiscoveredDevice] = []
 
-    // Independent Bluetooth Smart BMS / metering module (JK / JBD / ANT / Daly / TianPower / Yanyang / Lanbao / LuXing)
+    // Independent Bluetooth Smart BMS / metering module (JK / JBD / ANT / Daly / TianPower / Yanyang / Lanbao)
     @Published var bmsConfig: BMSConfig = .default
     @Published var bmsState: BMSConnectionState = .disconnected
     @Published var bmsTelemetry = BMSTelemetry()
-    let bmsDeviceScan = AccessoryDeviceScan()
+    @Published var discoveredBMSDevices: [BLEDiscoveredDevice] = []
 
     // Amap cycling navigation state (user-provided Web Service key stored securely in Keychain)
     @Published var amapKeyConfigured: Bool = false
@@ -1528,23 +1246,8 @@ final class DashboardController: ObservableObject {
             UserDefaults.standard.set(navTravelMode.rawValue, forKey: "nd_nav_travel_mode")
             navEngine.setTravelMode(navTravelMode)
             guard oldValue != navTravelMode else { return }
-            if let candPoi = navCandidateDestination {
-                previewNavigationRoutes(to: candPoi)
-            } else if let destPoi = activeDestinationPOI, isNavigationActive {
+            if let destPoi = activeDestinationPOI, isNavigationActive {
                 startNavigation(to: destPoi, autoSwitchTheme: false)
-            }
-        }
-    }
-    @Published var navMotorcycleAvoidHighway: Bool = true {
-        didSet {
-            UserDefaults.standard.set(navMotorcycleAvoidHighway, forKey: "nd_nav_moto_avoid_highway")
-            guard oldValue != navMotorcycleAvoidHighway else { return }
-            if navTravelMode == .motorcycle {
-                if let candPoi = navCandidateDestination {
-                    previewNavigationRoutes(to: candPoi)
-                } else if let destPoi = activeDestinationPOI, isNavigationActive {
-                    startNavigation(to: destPoi, autoSwitchTheme: false)
-                }
             }
         }
     }
@@ -1566,13 +1269,15 @@ final class DashboardController: ObservableObject {
             }
         }
     }
+    /// North-up map orientation (off = heading-up, follows riding direction).
+    @Published var navNorthUpEnabled: Bool = false {
+        didSet {
+            UserDefaults.standard.set(navNorthUpEnabled, forKey: "nd_nav_north_up")
+        }
+    }
     @Published var navHUDState: NavigationHUDState = NavigationHUDState()
     @Published var navSearchResults: [NavigationPOI] = []
     @Published var navRecentDestinations: [NavigationPOI] = []
-    @Published var navCandidateDestination: NavigationPOI?
-    @Published var navCandidateRoutes: [NavigationRoute] = []
-    @Published var navSelectedCandidateIndex: Int = 0
-    @Published var isLoadingCandidateRoutes: Bool = false
     @Published var isSearchingNavPOI: Bool = false
     @Published var isValidatingAmapKey: Bool = false
     @Published var isPlanningNavRoute: Bool = false
@@ -1584,11 +1289,9 @@ final class DashboardController: ObservableObject {
     private var activeDestinationPOI: NavigationPOI?
     private var navSessionID: UInt64 = 0
     private var navRouteRequestID: UInt64 = 0
-    private var navCandidateRequestID: UInt64 = 0
     private var navSearchRequestID: UInt64 = 0
     private var amapKeyMutationID: UInt64 = 0
     private var activeRouteTask: Task<Void, Never>?
-    private var activeCandidateTask: Task<Void, Never>?
     private var activeSearchTask: Task<Void, Never>?
     private var activeKeyValidationTask: Task<Void, Never>?
     private let amapClient = AmapWebServiceClient()
@@ -1610,33 +1313,21 @@ final class DashboardController: ObservableObject {
     private var userManuallyStoppedForWiFiKey: String?
     private var stoppedByDashboardExitForWiFiKey: String?
     private var autoTriggeredForWiFiKey: String?
-    private var pendingAutoCastWiFiKey: String? {
-        didSet {
-            if oldValue != pendingAutoCastWiFiKey {
-                syncBackgroundPowerState()
-            }
-        }
-    }
+    private var pendingAutoCastWiFiKey: String?
     private var lastBlockedAutoTriggerLogKey: String?
     private var lastObservedDisStatusRaw: UInt16?
     private var lastObservedVehiclePoweredOn: Bool?
-    private var lastObservedVehicleSN: String?
     private var confirmedPowerOffSinceDashboardExit: Bool = false
     private let idle5013ProbeQueue = DispatchQueue(label: "NinebotDash.idle5013.probe", qos: .utility)
     private var lastIdle5013ProbeUptime: TimeInterval = 0
     private var lastIdle5013Reachable: Bool?
     private var idle5013Counter: UInt32 = 9000
     private var wasStreamHeartbeatConnected: Bool = false
-    private var activeStreamStartGen: UInt64 = 0
     private var disableDemoOnceBLEConnects: Bool = false
     private var disableDemoOnceControllerConnects: Bool = false
     private var isInBackgroundState: Bool = false
     private var hasTriggeredInitialUpdateCheck: Bool = false
-    private let pairingEpochLock = NSLock()
-    private var _pairingSessionEpoch: UInt64 = 0
-    private lazy var bleTransportSwitch = NinebotBLETransportSwitch(underlying: bleTransport)
-    private lazy var bleClient = NinebotBLETelemetryClient(transport: bleTransportSwitch.telemetryPort)
-    private lazy var blePairingClient = NinebotBLEPairingClient(transport: bleTransportSwitch.pairingPort)
+    private lazy var bleClient = NinebotBLETelemetryClient(transport: bleTransport)
     private lazy var externalControllerClient = ExternalControllerBLEClient(transport: bleTransport.controllerChannel)
     private lazy var smartBMSClient = SmartBMSBLEClient(transport: bleTransport.bmsChannel)
     private lazy var pipeline = RenderPipeline(
@@ -1711,13 +1402,6 @@ final class DashboardController: ObservableObject {
         if d.object(forKey: "nd_keep_alive") != nil {
             keepAliveEnabled = d.bool(forKey: "nd_keep_alive")
         }
-        if d.object(forKey: "nd_power_saving") != nil {
-            powerSavingEnabled = d.bool(forKey: "nd_power_saving")
-        }
-        if d.object(forKey: "nd_http_preview_enabled") != nil {
-            httpPreviewEnabled = d.bool(forKey: "nd_http_preview_enabled")
-        }
-        streamer.setPowerSavingEnabled(powerSavingEnabled)
         if d.object(forKey: "nd_anti_preempt") != nil {
             antiPreemptKeepalive = d.bool(forKey: "nd_anti_preempt")
         }
@@ -1738,16 +1422,6 @@ final class DashboardController: ObservableObject {
         }
         if d.object(forKey: "nd_nitro_cooldown") != nil {
             nitroAlgorithmCooldownEnabled = d.bool(forKey: "nd_nitro_cooldown")
-        }
-        if let savedNitroColor = d.string(forKey: "nd_nitro_color") {
-            nitroColorPreset = NitroColorPreset.fromRaw(savedNitroColor)
-        }
-        if d.object(forKey: "nd_nitro_strobe_delay_sec") != nil {
-            let rawDelay = d.double(forKey: "nd_nitro_strobe_delay_sec")
-            nitroStrobeDelaySec = min(
-                max((rawDelay * 10.0).rounded() / 10.0, NitroBoostConfig.minStrobeDelaySec),
-                NitroBoostConfig.maxStrobeDelaySec
-            )
         }
         if d.object(forKey: "nd_gps_lag_comp") != nil {
             gpsLagCompensationSec = min(max(d.double(forKey: "nd_gps_lag_comp"), 0.4), 2.4)
@@ -1821,16 +1495,16 @@ final class DashboardController: ObservableObject {
         bleClient.configureTFTProjection(enabled: hasEverConnectedBLE && bleProjectionTriggerEnabled, mode: bleProjectionMode)
         syncTFTNaviThemeToBLEClient(forceSend: false)
         bleClient.setNitroPollingEnabled(nitroEnabled && nitroMode != .algorithmOnly)
-        syncGearPollingModeToBLEClient()
         applyXiaohaScannerConfig()
+        bleTransport.setAppBackgroundState(inBackground: inBackground, pauseXiaoha: inBackground)
         startDashboardWiFiMonitor()
         logEnvironmentSnapshot(reason: "应用启动")
         sensorProvider.start()
-        if httpPreviewEnabled {
-            startPreviewServer()
-        }
+        startPreviewServer()
         pipeline.startTimer(fps: targetFps)
-        syncBackgroundPowerState()
+        if inBackground {
+            pipeline.setPaused(true)
+        }
     }
 
     var httpPreviewURLString: String {
@@ -1957,16 +1631,19 @@ final class DashboardController: ObservableObject {
         logEnvironmentSnapshot(reason: "启动仪表投屏")
         pipeline.resetFrameGate()
         pipeline.update(streaming: true, targetIP: cleanedIP)
+        pipeline.setPaused(false)
         isStreamingToNinebot = true
         sensorProvider.setBackgroundLocationEnabled(true)
+        bleTransport.setAppBackgroundState(
+            inBackground: UIApplication.shared.applicationState == .background,
+            pauseXiaoha: false
+        )
         UIApplication.shared.isIdleTimerDisabled = true
         if keepAliveEnabled {
             keepAlive.start()
             appendLog("后台静音保活：\(keepAlive.isRunning ? "已开启" : "开启失败")", category: "SYS")
         }
-        streamer.setPowerSavingEnabled(powerSavingEnabled)
-        activeStreamStartGen = streamer.start(targetIP: cleanedIP, model: dashboardModel, fps: targetFps)
-        syncBackgroundPowerState()
+        streamer.start(targetIP: cleanedIP, model: dashboardModel, fps: targetFps)
 
         // Permanent feature #2: When valid BLE credentials exist, auto-connect BLE alongside starting cast
         // (and fire whitelisted 0x23:0x71 start for Ninebot models when experimental switch is ON).
@@ -2000,12 +1677,15 @@ final class DashboardController: ObservableObject {
         streamer.stop()
         keepAlive.stop()
         sensorProvider.setBackgroundLocationEnabled(false)
-        syncBackgroundPowerState()
+        let inBg = UIApplication.shared.applicationState == .background
+        bleTransport.setAppBackgroundState(inBackground: inBg, pauseXiaoha: inBg)
+        if inBg {
+            pipeline.setPaused(true)
+        }
         UIApplication.shared.isIdleTimerDisabled = false
-        // Decision #1: Cancel any queued 0x23:0x71 start and send graceful [0x00] exit if started,
-        // while keeping BLE telemetry connected.
-        if sendBLEStop && dashboardModel.brand == .ninebot && hasEverConnectedBLE && bleProjectionTriggerEnabled {
-            bleClient.cancelPendingOrStopTFTProjection()
+        // Decision #1: Send graceful 0x23:0x71 [0x00] exit if active, while keeping BLE telemetry connected.
+        if sendBLEStop && dashboardModel.brand == .ninebot && hasEverConnectedBLE && bleProjectionTriggerEnabled && bleState.isConnected && tftProjectionState.isActiveOrStarting {
+            bleClient.requestTFTProjectionStop()
         }
         appendLog("已停止\(dashboardModel.shortActionTitle)推流（蓝牙遥测保持当前连接状态）", category: "NINEBOT")
     }
@@ -2014,28 +1694,17 @@ final class DashboardController: ObservableObject {
         streamer.retryExclusivePortRebind()
     }
 
-    func setPreviewServerEnabled(_ enabled: Bool) {
-        UserDefaults.standard.set(enabled, forKey: "nd_http_preview_enabled")
-        httpPreviewEnabled = enabled
-        if enabled {
-            startPreviewServer()
-        } else {
+    func togglePreviewServer() {
+        if isPreviewServerRunning {
             previewServer.stop()
             isPreviewServerRunning = false
-            syncBackgroundPowerState()
             appendLog("已关闭 HTTP 预览服务", category: "HTTP")
+        } else {
+            startPreviewServer()
         }
-    }
-
-    func togglePreviewServer() {
-        setPreviewServerEnabled(!isPreviewServerRunning)
     }
 
     func startPreviewServer() {
-        if !httpPreviewEnabled {
-            httpPreviewEnabled = true
-            UserDefaults.standard.set(true, forKey: "nd_http_preview_enabled")
-        }
         refreshLocalIP()
         let p = UInt16(max(1024, min(65535, httpPort)))
         previewServer.start(port: p)
@@ -2056,20 +1725,8 @@ final class DashboardController: ObservableObject {
 
     // MARK: - Offline Read-Only BLE Controls
 
-    /// Ordered BLE credential candidates: manual offline credential ALWAYS takes priority over one-click paired key.
-    var orderedBLECandidates: [NinebotBLECredentialCandidate] {
-        NinebotBLECredentialPriorityResolver.orderedCandidates(
-            manual: bleCredentials,
-            paired: pairedBLECredentials
-        )
-    }
-
-    var primaryBLECandidate: NinebotBLECredentialCandidate? {
-        orderedBLECandidates.first
-    }
-
     var hasValidBLECredentials: Bool {
-        !orderedBLECandidates.isEmpty
+        bleCredentials?.isConfigured == true
     }
 
     var isBLEActive: Bool {
@@ -2081,10 +1738,6 @@ final class DashboardController: ObservableObject {
         }
     }
 
-    var isBLEPairingActive: Bool {
-        blePairingState.isActive
-    }
-
     func toggleBLEConnection() {
         if isBLEActive {
             bleClient.disconnect()
@@ -2094,15 +1747,10 @@ final class DashboardController: ObservableObject {
     }
 
     func connectBLE(disableDemoImmediately: Bool = true) {
-        let candidates = orderedBLECandidates
-        guard !candidates.isEmpty else {
-            appendLog("尚未配置有效的车辆 SN / 离线蓝牙凭证，请先完成一键配对或导入凭证", category: "BLE")
+        guard let creds = bleCredentials, creds.isConfigured else {
+            appendLog("尚未配置有效的车辆 SN / 离线蓝牙凭证，请先在蓝牙设置页导入", category: "BLE")
             return
         }
-        if isBLEPairingActive {
-            blePairingClient.cancelPairing()
-        }
-        bleTransportSwitch.setActiveMode(.telemetry)
         if isDemoMode {
             if disableDemoImmediately {
                 isDemoMode = false
@@ -2112,78 +1760,7 @@ final class DashboardController: ObservableObject {
                 disableDemoOnceBLEConnects = true
             }
         }
-        bleClient.connect(candidates: candidates, profile: vehicleProfile)
-    }
-
-    private func currentPairingSessionEpoch() -> UInt64 {
-        pairingEpochLock.withLock { _pairingSessionEpoch }
-    }
-
-    @discardableResult
-    private func advancePairingSessionEpoch() -> UInt64 {
-        pairingEpochLock.withLock {
-            _pairingSessionEpoch &+= 1
-            return _pairingSessionEpoch
-        }
-    }
-
-    /// Starts explicit, owner-confirmed Ninebot BLE one-click pairing (`0x5B -> 0x5C -> P button -> 0x5D`).
-    func startOneClickBLEPairing(device: BLEDiscoveredDevice) {
-        let rawName = device.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard device.supportsOneClickPairing, !rawName.isEmpty else {
-            blePairingState = .failed(message: "当前设备暂不支持一键蓝牙配对，请重新扫描并选择九号车辆")
-            return
-        }
-        advancePairingSessionEpoch()
-        bleTransport.stopScan()
-        bleClient.disconnect()
-        bleTransportSwitch.setActiveMode(.pairing)
-        let target = NinebotBLEPairingTarget(
-            deviceID: device.id,
-            bleName: rawName,
-            fallbackSN: device.looksLikeNinebotSN ? rawName.uppercased() : nil,
-            bleBoard: vehicleProfile.bleBoard,
-            advertisedSNLength: device.ninebotAdvertisement?.advertisedSNLength
-        )
-        blePairingClient.startPairing(target: target)
-    }
-
-    /// Re-pairs the currently saved Ninebot vehicle without deleting credentials or rescanning.
-    func rePairSavedBLEVehicle() {
-        guard let creds = pairedBLECredentials ?? bleCredentials else {
-            blePairingState = .failed(message: "尚无已保存车辆，请先扫描并选择九号车辆配对")
-            return
-        }
-        advancePairingSessionEpoch()
-        bleTransport.stopScan()
-        bleClient.disconnect()
-        bleTransportSwitch.setActiveMode(.pairing)
-        let target = NinebotBLEPairingTarget(
-            deviceID: creds.preferredPeripheralID,
-            bleName: creds.effectiveBLEName,
-            fallbackSN: creds.sn,
-            bleBoard: vehicleProfile.bleBoard,
-            advertisedSNLength: creds.advertisedSNLength
-        )
-        blePairingClient.startPairing(target: target)
-    }
-
-    func cancelBLEPairing() {
-        advancePairingSessionEpoch()
-        let wasActive = blePairingState.isActive
-        blePairingClient.cancelPairing()
-        bleTransportSwitch.setActiveMode(.telemetry)
-        if wasActive {
-            blePairingState = .idle
-        }
-    }
-
-    func clearBLEPairingTerminalState() {
-        advancePairingSessionEpoch()
-        blePairingClient.clearTerminalState()
-        if !blePairingState.isActive {
-            blePairingState = .idle
-        }
+        bleClient.connect(credentials: creds, profile: vehicleProfile)
     }
 
     /// Permanent feature #2: Auto-connect BLE whenever valid non-expired credentials exist on cast start,
@@ -2209,10 +1786,9 @@ final class DashboardController: ObservableObject {
         }
 
         guard dashboardModel.brand == .ninebot else { return }
-        guard !isBLEPairingActive else { return }
-        guard let primary = primaryBLECandidate else { return }
+        guard let creds = bleCredentials, creds.isConfigured else { return }
         if case .keyInvalid = bleState {
-            appendLog("蓝牙密钥此前被车机拒绝，本次仅启动仪表投屏（请在蓝牙设置页核对凭证或重新配对）", category: "BLE")
+            appendLog("离线蓝牙凭证此前被车机拒绝，本次仅启动仪表投屏（请在蓝牙设置页核对凭证）", category: "BLE")
             return
         }
         if bleState.isConnected {
@@ -2228,7 +1804,7 @@ final class DashboardController: ObservableObject {
             return
         }
         if !isBLEActive {
-            appendLog("检测到已保存蓝牙密钥（SN=\(primary.credentials.sn) · 优先\(primary.source.displayName)），开启投屏时自动同步连接车辆蓝牙", category: "BLE")
+            appendLog("检测到已保存蓝牙凭证（SN=\(creds.sn)），开启投屏时自动同步连接车辆蓝牙", category: "BLE")
             connectBLE(disableDemoImmediately: false)
         }
     }
@@ -2255,12 +1831,8 @@ final class DashboardController: ObservableObject {
     }
 
     func triggerTFTNaviThemeSyncNow() {
-        guard dashboardModel.supportsTFTNaviTheme else {
-            appendLog("当前仪表尺寸为 \(dashboardModel.displayName)，仪表字体颜色同步仅支持九号 5 寸 / 7 寸屏", category: "BLE")
-            return
-        }
-        guard vehicleProfile.tftBoard == 0x23 else {
-            appendLog("当前已自定义屏幕模块地址，为确保安全已自动停用字体颜色同步", category: "BLE")
+        guard dashboardModel == .fiveInch else {
+            appendLog("当前仪表尺寸为 \(dashboardModel.displayName)，仪表字体颜色同步仅支持九号 5 寸屏", category: "BLE")
             return
         }
         guard let appearance = effectiveTFTNaviThemeAppearance else {
@@ -2277,13 +1849,10 @@ final class DashboardController: ObservableObject {
     func saveBLECredentials(_ credentials: NinebotBLECredentials) {
         let previousSN = bleCredentials?.sn
         let switchedVehicle = (previousSN != nil && !previousSN!.isEmpty && previousSN != credentials.sn)
-        let shouldDisconnectExisting = switchedVehicle || (isBLEActive && activeBLECredentialSource == .oneClickPaired)
-        if shouldDisconnectExisting {
-            // Invalidate any in-flight connection so stale callbacks cannot cross-contaminate slots,
-            // and allow the higher-priority offline credential to take effect on next connect.
-            if switchedVehicle {
-                bleClient.configureTFTNaviTheme(nil)
-            }
+        if switchedVehicle {
+            // Invalidate any in-flight connection to the previous vehicle so its stale callbacks
+            // cannot write the old peripheral UUID into the new vehicle's credentials.
+            bleClient.configureTFTNaviTheme(nil)
             bleClient.disconnect()
         }
         do {
@@ -2293,154 +1862,39 @@ final class DashboardController: ObservableObject {
                 bleTFTNaviThemeMode = .off
                 UserDefaults.standard.set(NinebotTFTNaviThemeMode.off.rawValue, forKey: "nd_ble_tft_navi_theme_mode")
                 bleClient.configureTFTNaviTheme(nil)
-                appendLog("检测到更换车辆凭证，已断开旧连接并自动关闭仪表字体颜色同步，连上新车后请按需重新开启", category: "BLE")
+                appendLog("检测到更换车辆凭证，已断开旧连接并自动关闭 5 寸仪表字体颜色同步，连上新车后请按需重新开启", category: "BLE")
             } else if switchedVehicle {
                 appendLog("检测到更换车辆凭证，已断开旧车辆蓝牙连接", category: "BLE")
             }
             if case .keyInvalid = bleState {
                 bleState = .disconnected
             }
-            appendLog("已保存手动离线蓝牙凭证到钥匙串（优先读取）：SN=\(credentials.sn) | 状态=\(credentials.authorizationStatusSummary())", category: "BLE")
+            appendLog("已保存车辆离线蓝牙凭证到钥匙串：SN=\(credentials.sn) | 状态=\(credentials.authorizationStatusSummary())", category: "BLE")
             evaluateDashboardWiFiAutoTrigger(reason: "已保存离线蓝牙凭证")
         } catch {
             appendLog("保存离线蓝牙凭证到钥匙串失败：\(error.localizedDescription)", category: "BLE")
         }
     }
 
-    private func applySavedPairedBLECredentials(_ credentials: NinebotBLECredentials, switchedVehicle: Bool) {
-        pairedBLECredentials = credentials
-        if switchedVehicle, bleTFTNaviThemeMode.isEnabled {
-            bleTFTNaviThemeMode = .off
-            UserDefaults.standard.set(NinebotTFTNaviThemeMode.off.rawValue, forKey: "nd_ble_tft_navi_theme_mode")
-            bleClient.configureTFTNaviTheme(nil)
-            appendLog("检测到一键配对更换车辆，已自动关闭仪表字体颜色同步，连上新车后请按需重新开启", category: "BLE")
-        }
-        if case .keyInvalid = bleState {
-            bleState = .disconnected
-        }
-        let priorityHint = (bleCredentials?.isConfigured == true) ? "（备用，离线凭证优先）" : ""
-        appendLog("已保存本机一键配对密钥到钥匙串\(priorityHint)：SN=\(credentials.sn)", category: "BLE")
-    }
-
-    private func handleBLEPairingState(_ state: NinebotBLEPairingState, sessionEpoch: UInt64) async {
-        guard sessionEpoch == currentPairingSessionEpoch(), state == blePairingClient.state else { return }
-        if !state.isActive {
-            bleTransportSwitch.setActiveMode(.telemetry)
-        }
-        guard case .succeeded(let credentials) = state else {
-            blePairingState = state
-            return
-        }
-
-        let persistResult = NinebotBLEPairingPersistence.commitPairedCredentials(
-            credentials,
-            previousPaired: pairedBLECredentials,
-            to: credentialStore,
-            platformFailureMessage: "车辆已确认配对，但 iPhone 未能将蓝牙凭证存入钥匙串。请解锁 iPhone 后重新配对。"
-        )
-        switch persistResult {
-        case .saved(let savedCreds, let switchedVehicle):
-            applySavedPairedBLECredentials(savedCreds, switchedVehicle: switchedVehicle)
-        case .failed(let userMessage, let errorDetail):
-            advancePairingSessionEpoch()
-            blePairingClient.clearTerminalState()
-            blePairingState = .failed(message: userMessage)
-            appendLog("保存本机配对密钥到钥匙串失败：\(errorDetail)", category: "BLE")
-            return
-        }
-
-        blePairingState = state
-        if !hasEverConnectedBLE {
-            hasEverConnectedBLE = true
-            UserDefaults.standard.set(true, forKey: "nd_has_ever_connected_ble")
-        }
-        bleProjectionTriggerEnabled = true
-        UserDefaults.standard.set(true, forKey: "nd_ble_tft_trigger")
-        bleClient.configureTFTProjection(enabled: true, mode: bleProjectionMode)
-        syncWiFiPollTimer()
-        evaluateDashboardWiFiAutoTrigger(reason: "已保存本机配对密钥")
-        appendLog("一键蓝牙配对成功（SN=\(credentials.sn)），已保存为本机配对密钥并自动开启「投屏时自动开启仪表画面」，即将自动建立蓝牙连接", category: "BLE")
-        try? await Task.sleep(nanoseconds: 350_000_000)
-        guard sessionEpoch == currentPairingSessionEpoch(),
-              blePairingClient.state == state,
-              pairedBLECredentials == credentials,
-              !isBLEActive else { return }
-        connectBLE(disableDemoImmediately: false)
-    }
-
     func clearBLECredentials() {
-        let hasRemainingPaired = pairedBLECredentials?.isConfigured == true
-        if !hasRemainingPaired {
-            // Synchronously revoke write authorization and connection request BEFORE deleting the last credentials
-            // so any concurrent in-flight auth callback cannot emit a stale 0x06 frame or resurrect state.
-            advancePairingSessionEpoch()
-            blePairingClient.cancelPairing()
-            blePairingClient.clearTerminalState()
-            bleTransportSwitch.setActiveMode(.telemetry)
-            blePairingState = .idle
-            bleClient.configureTFTNaviTheme(nil)
-            bleClient.configureTFTProjection(enabled: false, mode: bleProjectionMode)
-            bleClient.disconnect()
-            hasEverConnectedBLE = false
-            UserDefaults.standard.set(false, forKey: "nd_has_ever_connected_ble")
-            autoConnectAndCastOnDashboardWiFi = false
-            bleProjectionTriggerEnabled = false
-            bleTFTNaviThemeMode = .off
-            UserDefaults.standard.set(NinebotTFTNaviThemeMode.off.rawValue, forKey: "nd_ble_tft_navi_theme_mode")
-            pendingAutoCastWiFiKey = nil
-        } else if isBLEActive && activeBLECredentialSource != .oneClickPaired {
-            bleClient.disconnect()
-        }
+        // Synchronously revoke write authorization and connection request BEFORE deleting credentials
+        // so any concurrent in-flight auth callback cannot emit a stale 0x06 frame or resurrect state.
+        bleClient.configureTFTNaviTheme(nil)
+        bleClient.configureTFTProjection(enabled: false, mode: bleProjectionMode)
+        bleClient.disconnect()
+        hasEverConnectedBLE = false
+        UserDefaults.standard.set(false, forKey: "nd_has_ever_connected_ble")
+        autoConnectAndCastOnDashboardWiFi = false
+        bleProjectionTriggerEnabled = false
+        bleTFTNaviThemeMode = .off
+        UserDefaults.standard.set(NinebotTFTNaviThemeMode.off.rawValue, forKey: "nd_ble_tft_navi_theme_mode")
+        pendingAutoCastWiFiKey = nil
         do {
             try credentialStore.deleteCredentials()
             bleCredentials = nil
-            if case .keyInvalid = bleState {
-                bleState = .disconnected
-            }
-            if hasRemainingPaired {
-                appendLog("已清除手动离线蓝牙凭证（保留本机一键配对密钥）", category: "BLE")
-            } else {
-                appendLog("已清除钥匙串中的离线蓝牙凭证（已重新锁定自动联动与仪表显示实验设置）", category: "BLE")
-            }
+            appendLog("已清除钥匙串中的离线蓝牙凭证（已重新锁定自动联动与仪表显示实验设置）", category: "BLE")
         } catch {
             appendLog("清除离线蓝牙凭证失败：\(error.localizedDescription)", category: "BLE")
-        }
-    }
-
-    func clearPairedBLECredentials() {
-        advancePairingSessionEpoch()
-        blePairingClient.cancelPairing()
-        blePairingClient.clearTerminalState()
-        bleTransportSwitch.setActiveMode(.telemetry)
-        blePairingState = .idle
-        let hasRemainingOffline = bleCredentials?.isConfigured == true
-        if !hasRemainingOffline {
-            bleClient.configureTFTNaviTheme(nil)
-            bleClient.configureTFTProjection(enabled: false, mode: bleProjectionMode)
-            bleClient.disconnect()
-            hasEverConnectedBLE = false
-            UserDefaults.standard.set(false, forKey: "nd_has_ever_connected_ble")
-            autoConnectAndCastOnDashboardWiFi = false
-            bleProjectionTriggerEnabled = false
-            bleTFTNaviThemeMode = .off
-            UserDefaults.standard.set(NinebotTFTNaviThemeMode.off.rawValue, forKey: "nd_ble_tft_navi_theme_mode")
-            pendingAutoCastWiFiKey = nil
-        } else if isBLEActive && activeBLECredentialSource == .oneClickPaired {
-            bleClient.disconnect()
-        }
-        do {
-            try credentialStore.deletePairedCredentials()
-            pairedBLECredentials = nil
-            if case .keyInvalid = bleState {
-                bleState = .disconnected
-            }
-            if hasRemainingOffline {
-                appendLog("已删除本机一键配对密钥（保留手动离线凭证）", category: "BLE")
-            } else {
-                appendLog("已删除本机一键配对密钥（已重新锁定自动联动与仪表显示实验设置）", category: "BLE")
-            }
-        } catch {
-            appendLog("删除本机配对密钥失败：\(error.localizedDescription)", category: "BLE")
         }
     }
 
@@ -2518,26 +1972,24 @@ final class DashboardController: ObservableObject {
         persistExternalControllerConfig(normalized)
         pipeline.update(controllerConfig: normalized)
         externalControllerClient.updateConfig(normalized)
-        syncGearPollingModeToBLEClient()
         if prev.enabled && !normalized.enabled {
+            externalControllerClient.disconnect()
             appendLog("已关闭外接控制器连接并断开链路", category: "CTRL")
+        } else if prev.kind != normalized.kind && isControllerActive {
+            externalControllerClient.connect(config: normalized)
         }
     }
 
     func selectExternalControllerDevice(_ device: BLEDiscoveredDevice) {
-        guard !device.isNinebotCandidate else {
-            appendLog("已忽略九号车辆主蓝牙设备（不可作为外接控制器）：\(device.name)", category: "CTRL")
-            return
-        }
         var next = externalControllerConfig
-        next.kind = ExternalControllerRegistry.selectionKind(for: device, current: next.kind)
-        let resolvedNameHint = device.nameSource == .placeholder ? "" : device.name
-        let changedDevice = next.deviceNameHint.caseInsensitiveCompare(resolvedNameHint) != .orderedSame
-            || next.preferredDeviceID != device.id
-        next.deviceNameHint = resolvedNameHint
+        let matched = ExternalControllerRegistry.matchedKind(for: device)
+        if let matched {
+            next.kind = matched
+        }
+        let changedDevice = next.deviceNameHint.caseInsensitiveCompare(device.name) != .orderedSame
+        next.deviceNameHint = device.name
         next.preferredDeviceID = device.id
         if changedDevice {
-            next.lingboBondPassword = ""
             next.lastAutoSyncedSummary = nil
             next.manualOverridePolePairs = false
             next.manualOverrideWheelCircumference = false
@@ -2552,14 +2004,12 @@ final class DashboardController: ObservableObject {
     }
 
     func startExternalControllerScan() {
-        let savedID = externalControllerConfig.preferredDeviceID
-        controllerDeviceScan.start { $0.id == savedID || ExternalControllerRegistry.matchedKind(for: $0) != nil }
+        discoveredControllerDevices.removeAll()
         bleTransport.controllerChannel.startScan()
         appendLog("开始扫描附近外接控制器…", category: "CTRL")
     }
 
     func stopExternalControllerScan() {
-        controllerDeviceScan.stop()
         bleTransport.controllerChannel.stopScan()
     }
 
@@ -2577,7 +2027,7 @@ final class DashboardController: ObservableObject {
         }
     }
 
-    // MARK: - Bluetooth Smart BMS / Metering Module (JK / JBD / ANT / Daly / TianPower / Yanyang / Lanbao / LuXing)
+    // MARK: - Bluetooth Smart BMS / Metering Module (JK / JBD / ANT / Daly / TianPower / Yanyang / Lanbao)
 
     var isBMSActive: Bool {
         bmsState.isActive
@@ -2623,13 +2073,9 @@ final class DashboardController: ObservableObject {
     }
 
     func selectBMSDevice(_ device: BLEDiscoveredDevice) {
-        guard !device.isNinebotCandidate else {
-            appendLog("已忽略九号车辆主蓝牙设备（不可作为独立 BMS）：\(device.name)", category: "BMS")
-            return
-        }
         var next = bmsConfig
         next.enabled = true
-        next.deviceNameHint = device.nameSource == .placeholder ? "" : device.name
+        next.deviceNameHint = device.name
         next.preferredDeviceID = device.id
         if next.kind != .auto, let inferred = BMSDriverRegistry.inferKind(for: device), inferred.score >= 85 {
             next.kind = inferred.kind
@@ -2639,14 +2085,12 @@ final class DashboardController: ObservableObject {
     }
 
     func startBMSScan() {
-        let savedID = bmsConfig.preferredDeviceID
-        bmsDeviceScan.start { $0.id == savedID || BMSDriverRegistry.inferKind(for: $0) != nil }
+        discoveredBMSDevices.removeAll()
         bleTransport.bmsChannel.startScan()
         appendLog("开始扫描附近蓝牙 BMS / 计量模块…", category: "BMS")
     }
 
     func stopBMSScan() {
-        bmsDeviceScan.stop()
         bleTransport.bmsChannel.stopScan()
     }
 
@@ -2675,8 +2119,7 @@ final class DashboardController: ObservableObject {
             voltagePlatform: updated.voltagePlatform,
             batteryChemistry: updated.batteryChemistry,
             batteryCapacityAh: updated.batteryCapacityAh,
-            forceVoltageSimulation: updated.forceVoltageSimulation,
-            preferIntegratedSOC: updated.preferIntegratedSOC
+            forceVoltageSimulation: updated.forceVoltageSimulation
         )
         let xiaohaTurnedOff = batterySettings.xiaohaEnabled && !clamped.xiaohaEnabled
         let bindingChanged = batterySettings.xiaohaBoundPrefix != clamped.xiaohaBoundPrefix
@@ -2698,13 +2141,12 @@ final class DashboardController: ObservableObject {
         applyXiaohaScannerConfig()
         appendLog(
             String(
-                format: "电量配置已更新：小哈=%@ | 平台=%@ | 体系=%@ | 容量=%.0fAh | 强制电压估算=%@ | BMS能量积分=%@",
+                format: "电量配置已更新：小哈=%@ | 平台=%@ | 体系=%@ | 容量=%.0fAh | 强制电压估算=%@",
                 clamped.xiaohaEnabled ? "开(\(Int(clamped.xiaohaScanIntervalSec))s)" : "关",
                 clamped.voltagePlatform.displayName,
                 clamped.batteryChemistry.displayName,
                 clamped.batteryCapacityAh,
-                clamped.forceVoltageSimulation ? "开" : "关",
-                clamped.preferIntegratedSOC ? "开" : "关"
+                clamped.forceVoltageSimulation ? "开" : "关"
             ),
             category: "BAT"
         )
@@ -2752,17 +2194,7 @@ final class DashboardController: ObservableObject {
 
     private func loadStoredBLEConfig() {
         do {
-            var loadedManual = try credentialStore.loadCredentials()
-            if !hasEverConnectedBLE,
-               var manual = loadedManual,
-               manual.protocolKind == .v2Auth,
-               NinebotBLECredentials.preferredManualOfflineProtocol(sn: manual.sn, bleKeyHex: manual.bleKeyHex) == .shortFrameAuth {
-                manual.protocolKind = .shortFrameAuth
-                loadedManual = manual
-                try? credentialStore.saveCredentials(manual)
-            }
-            bleCredentials = loadedManual
-            pairedBLECredentials = try credentialStore.loadPairedCredentials()
+            bleCredentials = try credentialStore.loadCredentials()
             if let savedProfile = try credentialStore.loadProfile() {
                 vehicleProfile = savedProfile
                 bleClient.updateProfile(savedProfile)
@@ -2808,18 +2240,11 @@ final class DashboardController: ObservableObject {
     }
 
     private func observeBatteryChanges() {
-        let nc = NotificationCenter.default
-        let levelObs = nc.addObserver(forName: UIDevice.batteryLevelDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
+        Timer.scheduledTimer(withTimeInterval: 10.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
                 self?.syncBatteryToPipeline()
             }
         }
-        let stateObs = nc.addObserver(forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.syncBatteryToPipeline()
-            }
-        }
-        lifecycleObservers.append(contentsOf: [levelObs, stateObs])
     }
 
     private func observeAppLifecycle() {
@@ -2839,69 +2264,16 @@ final class DashboardController: ObservableObject {
                 self?.handleEnterBackground()
             }
         }
-        lifecycleObservers.append(contentsOf: [fg, active, bg])
-    }
-
-    private func syncBackgroundPowerState() {
-        let appForeground = !isInBackgroundState
-        let hasHTTPClients = previewServer.hasActiveStreamClients
-        let streamerReady = isStreamingToNinebot && streamer.acceptsVideoFrames
-        let needRender = BackgroundPowerPolicy.shouldRunRenderLoop(
-            appForeground: appForeground,
-            isStreaming: isStreamingToNinebot,
-            streamerAcceptsVideoFrames: streamerReady,
-            hasHTTPStreamClients: hasHTTPClients
-        )
-        pipeline.setPaused(!needRender)
-
-        let bleStandby = BackgroundPowerPolicy.shouldUseBLEBackgroundStandby(
-            appForeground: appForeground,
-            isStreaming: isStreamingToNinebot,
-            hasHTTPStreamClients: hasHTTPClients,
-            powerSavingEnabled: powerSavingEnabled
-        )
-        bleClient.setBackgroundStandbyMode(bleStandby)
-        externalControllerClient.setBackgroundStandbyMode(bleStandby)
-        smartBMSClient.setBackgroundStandbyMode(bleStandby)
-        // Pause Xiaoha when backgrounded without HTTP viewers and without active streaming (or during cold-wait under Power Saving Mode).
-        let pauseXiaoha = isInBackgroundState && !hasHTTPClients && (!isStreamingToNinebot || (powerSavingEnabled && !streamerReady))
-        // Allow brief background BLE scan when verifying a newly-joined ambiguous 192.168.1.x dashboard Wi-Fi.
-        let allowBgConnectScan = !bleStandby || (pendingAutoCastWiFiKey != nil)
-        bleTransport.setAppBackgroundState(
-            inBackground: isInBackgroundState,
-            pauseXiaoha: pauseXiaoha,
-            allowBackgroundConnectScan: allowBgConnectScan
-        )
-        syncWiFiPollTimer()
-    }
-
-    private func syncWiFiPollTimer() {
-        let shouldPoll = (!isInBackgroundState || !powerSavingEnabled) && hasEverConnectedBLE && autoConnectAndCastOnDashboardWiFi
-        if shouldPoll {
-            guard wifiPollTimer == nil else { return }
-            wifiPollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    guard (!self.isInBackgroundState || !self.powerSavingEnabled) && self.hasEverConnectedBLE && self.autoConnectAndCastOnDashboardWiFi else {
-                        self.syncWiFiPollTimer()
-                        return
-                    }
-                    self.lastPeriodicWiFiCheckUptime = ProcessInfo.processInfo.systemUptime
-                    self.evaluateDashboardWiFiAutoTrigger(reason: "Wi-Fi 状态巡检")
-                }
-            }
-        } else {
-            wifiPollTimer?.invalidate()
-            wifiPollTimer = nil
-        }
+        lifecycleObservers = [fg, active, bg]
     }
 
     private func handleEnterForeground() {
         let wasBackground = isInBackgroundState
         isInBackgroundState = false
         pipeline.update(appForeground: true)
+        pipeline.setPaused(false)
         sensorProvider.resumeFromBackgroundIfNeeded()
-        syncBackgroundPowerState()
+        bleTransport.setAppBackgroundState(inBackground: false, pauseXiaoha: false)
         if wasBackground && isStreamingToNinebot {
             appendLog("应用回到前台（投屏运行中）", category: "SYS")
             if keepAliveEnabled && !keepAlive.isRunning {
@@ -2921,7 +2293,15 @@ final class DashboardController: ObservableObject {
             }
         }
         wifiMonitor.start(queue: wifiMonitorQueue)
-        syncWiFiPollTimer()
+        wifiPollTimer?.invalidate()
+        wifiPollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard self.hasEverConnectedBLE && self.autoConnectAndCastOnDashboardWiFi else { return }
+                self.lastPeriodicWiFiCheckUptime = ProcessInfo.processInfo.systemUptime
+                self.evaluateDashboardWiFiAutoTrigger(reason: "Wi-Fi 状态巡检")
+            }
+        }
         evaluateDashboardWiFiAutoTrigger(reason: "应用启动")
     }
 
@@ -2986,8 +2366,7 @@ final class DashboardController: ObservableObject {
         }
         guard autoTriggeredForWiFiKey != key else { return }
         guard dashboardModel.brand == .ninebot else { return }
-        guard !isBLEPairingActive else { return }
-        guard hasValidBLECredentials else { return }
+        guard let creds = bleCredentials, creds.isConfigured else { return }
         if case .keyInvalid = bleState { return }
 
         if NinebotDashboardModel.isKnownDefaultIP(targetIP) && targetIP != detected.gatewayIP {
@@ -3018,14 +2397,15 @@ final class DashboardController: ObservableObject {
         let changed = !isInBackgroundState
         isInBackgroundState = true
         pipeline.update(appForeground: false)
+        bleTransport.setAppBackgroundState(inBackground: true, pauseXiaoha: !isStreamingToNinebot)
         if isStreamingToNinebot {
             if changed {
-                appendLog("应用切入后台/锁屏（投屏保持运行，后台保活=\(keepAlive.isRunning ? "开" : "关")，省电模式=\(powerSavingEnabled ? "开" : "关")）", category: "SYS")
+                appendLog("应用切入后台/锁屏（投屏保持运行，后台保活=\(keepAlive.isRunning ? "开" : "关")）", category: "SYS")
             }
         } else {
             sensorProvider.pauseForBackground()
+            pipeline.setPaused(true)
         }
-        syncBackgroundPowerState()
     }
 
     private func currentExportMetadata() -> [(String, String)] {
@@ -3035,13 +2415,10 @@ final class DashboardController: ObservableObject {
         let device = UIDevice.current
         let bleStats = bleClient.readStats
         let bleMeta: String
-        let candidates = orderedBLECandidates
-        if let primary = candidates.first {
-            let slotSummary = candidates.map { "\($0.source.displayName)(\($0.credentials.sn))" }.joined(separator: " → ")
-            let activeTag = activeBLECredentialSource.map { " | 当前=\($0.displayName)" } ?? ""
-            bleMeta = "\(bleState.statusText) | 顺序=\(slotSummary)\(activeTag) | 凭证=\(primary.credentials.authorizationStatusSummary()) | 读成功=\(bleStats.ok)/失败=\(bleStats.fail) | 功率解析=\(vehicleProfile.powerDecodingMode.diagnosticLabel)"
+        if let c = bleCredentials {
+            bleMeta = "\(bleState.statusText) | SN=\(c.sn) | 凭证=\(c.authorizationStatusSummary()) | 读成功=\(bleStats.ok)/失败=\(bleStats.fail) | 功率解析=\(vehicleProfile.powerDecodingMode.diagnosticLabel)"
         } else {
-            bleMeta = "未配置蓝牙密钥"
+            bleMeta = "未配置离线凭证"
         }
         let ctrlStats = externalControllerClient.frameStats
         let ctrlMeta: String
@@ -3092,9 +2469,9 @@ final class DashboardController: ObservableObject {
             ("外接控制器", ctrlMeta),
             ("蓝牙 BMS / 计量模块", bmsMeta),
             ("BLE 0x23:0x71 开屏", "开关=\(bleProjectionTriggerEnabled ? "开(\(bleProjectionMode.shortName))" : "关") | 状态=\(tftProjectionState.statusText) | 探活应答=\(bleClient.tftProjectionStats.keepaliveRepliesSent) 次 | 退屏ACK=\(bleClient.tftProjectionStats.exitAcksSent) 次 | 仪表WiFi自动联动=\(autoConnectAndCastOnDashboardWiFi ? "开" : "关")"),
-            ("TFT字体颜色", "模式=\(bleTFTNaviThemeMode.shortName) | 当前目标=\(effectiveTFTNaviThemeAppearance?.displayName ?? "不控制") | 已提交=\(bleClient.tftNaviThemeStats.sentCount) 次 | 最近=\(bleClient.tftNaviThemeStats.lastEventSummary ?? "无")"),
-            ("电量来源与电压", "\(resolvedBattery.summaryText) | 电压寄存器=\(bleTelemetry.activeVoltageSourceDesc ?? String(format: "0x%02X:0x%02X", vehicleProfile.voltageReg.board, vehicleProfile.voltageReg.register)) | 小哈=\(batterySettings.xiaohaEnabled ? "开" : "关") | 容量=\(Int(batterySettings.batteryCapacityAh))Ah | BMS能量积分=\(batterySettings.preferIntegratedSOC ? "开" : "关")"),
-            ("主题与模式", "\(selectedTheme.displayName) (\(selectedTheme.rawValue)) · 模拟骑行=\(isDemoMode) · BLE优先=\(preferBLETelemetry) · IMU融合=\(imuFusionEnabled) · 省电模式=\(powerSavingEnabled ? "开" : "关") · 帧率=\(targetFps) FPS"),
+            ("5寸TFT字体颜色", "模式=\(bleTFTNaviThemeMode.shortName) | 当前目标=\(effectiveTFTNaviThemeAppearance?.displayName ?? "不控制") | 已提交=\(bleClient.tftNaviThemeStats.sentCount) 次 | 最近=\(bleClient.tftNaviThemeStats.lastEventSummary ?? "无")"),
+            ("电量来源与电压", "\(resolvedBattery.summaryText) | 电压寄存器=\(bleTelemetry.activeVoltageSourceDesc ?? String(format: "0x%02X:0x%02X", vehicleProfile.voltageReg.board, vehicleProfile.voltageReg.register)) | 小哈=\(batterySettings.xiaohaEnabled ? "开" : "关") | 容量=\(Int(batterySettings.batteryCapacityAh))Ah"),
+            ("主题与模式", "\(selectedTheme.displayName) (\(selectedTheme.rawValue)) · 模拟骑行=\(isDemoMode) · BLE优先=\(preferBLETelemetry) · IMU融合=\(imuFusionEnabled) · 帧率=\(targetFps) FPS"),
             ("HTTP 预览", isPreviewServerRunning ? "http://\(localIP):\(activeHttpPort)" : "已关闭")
         ]
     }
@@ -3159,44 +2536,10 @@ final class DashboardController: ObservableObject {
                 self?.appendLog(msg, category: "GPS")
             }
         }
-        blePairingClient.connectedDeviceIDProvider = { [weak self] in
-            self?.bleTransport.connectedPeripheralID
-        }
-        blePairingClient.onStateChanged = { [weak self] state in
-            guard let self else { return }
-            let emittedEpoch = self.currentPairingSessionEpoch()
-            Task { @MainActor [weak self] in
-                await self?.handleBLEPairingState(state, sessionEpoch: emittedEpoch)
-            }
-        }
-        blePairingClient.onReadyForButtonPress = {
-            Task { @MainActor in
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-            }
-        }
-        blePairingClient.onLog = { [weak self] msg in
-            Task { @MainActor in
-                self?.appendLog(msg, category: "BLE")
-            }
-        }
-        bleClient.onActiveCredentialSourceChanged = { [weak self] source in
-            Task { @MainActor [weak self] in
-                self?.activeBLECredentialSource = source
-            }
-        }
-        bleClient.onCredentialProtocolResolved = { [weak self] source, resolvedKind in
-            Task { @MainActor [weak self] in
-                guard let self, source == .manualOffline else { return }
-                guard var creds = self.bleCredentials, creds.protocolKind != resolvedKind else { return }
-                creds.protocolKind = resolvedKind
-                self.bleCredentials = creds
-                try? self.credentialStore.saveCredentials(creds)
-            }
-        }
         bleClient.onStateChanged = { [weak self] newState in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if newState.isConnected && (!self.hasValidBLECredentials || !self.bleClient.isConnectionRequested) {
+                if newState.isConnected && (self.bleCredentials == nil || !self.bleClient.isConnectionRequested) {
                     // Discard stale connected callback from a session that was already disconnected or cleared.
                     return
                 }
@@ -3207,44 +2550,19 @@ final class DashboardController: ObservableObject {
                         if case .connected(let sn, _) = newState { return sn.uppercased() }
                         return ""
                     }()
-                    let activeSource = self.bleClient.activeCredentialSource
-                        ?? self.activeBLECredentialSource
-                        ?? self.primaryBLECandidate?.source
-                    if self.activeBLECredentialSource != activeSource {
-                        self.activeBLECredentialSource = activeSource
-                    }
                     if let connectedID = self.bleTransport.connectedPeripheralID,
                        !connectedID.isEmpty,
-                       let activeSource {
-                        switch activeSource {
-                        case .manualOffline:
-                            if var creds = self.bleCredentials,
-                               (connectedSN.isEmpty || creds.sn == connectedSN),
-                               creds.preferredPeripheralID != connectedID {
-                                creds.preferredPeripheralID = connectedID
-                                self.bleCredentials = creds
-                                self.bleClient.updatePreferredPeripheralID(connectedID)
-                                do {
-                                    try self.credentialStore.saveCredentials(creds)
-                                    self.appendLog("已自动记住离线凭证对应的车辆蓝牙设备 UUID，后续重启将免扫描直连", category: "BLE")
-                                } catch {
-                                    self.appendLog("自动保存车辆蓝牙 UUID 到钥匙串失败：\(error.localizedDescription)", category: "BLE")
-                                }
-                            }
-                        case .oneClickPaired:
-                            if var creds = self.pairedBLECredentials,
-                               (connectedSN.isEmpty || creds.sn == connectedSN),
-                               creds.preferredPeripheralID != connectedID {
-                                creds.preferredPeripheralID = connectedID
-                                self.pairedBLECredentials = creds
-                                self.bleClient.updatePreferredPeripheralID(connectedID)
-                                do {
-                                    try self.credentialStore.savePairedCredentials(creds)
-                                    self.appendLog("已自动记住本机配对密钥对应的车辆蓝牙设备 UUID，后续重启将免扫描直连", category: "BLE")
-                                } catch {
-                                    self.appendLog("自动保存本机配对蓝牙 UUID 到钥匙串失败：\(error.localizedDescription)", category: "BLE")
-                                }
-                            }
+                       var creds = self.bleCredentials,
+                       (connectedSN.isEmpty || creds.sn == connectedSN),
+                       creds.preferredPeripheralID != connectedID {
+                        creds.preferredPeripheralID = connectedID
+                        self.bleCredentials = creds
+                        self.bleClient.updatePreferredPeripheralID(connectedID)
+                        do {
+                            try self.credentialStore.saveCredentials(creds)
+                            self.appendLog("已自动记住车辆蓝牙设备 UUID，后续重启将免扫描直连", category: "BLE")
+                        } catch {
+                            self.appendLog("自动保存车辆蓝牙 UUID 到钥匙串失败：\(error.localizedDescription)", category: "BLE")
                         }
                     }
                     if !self.hasEverConnectedBLE {
@@ -3276,20 +2594,10 @@ final class DashboardController: ObservableObject {
                     }
                 } else if !newState.isConnected {
                     self.lastObservedDisStatusRaw = nil
+                    self.lastObservedVehiclePoweredOn = nil
                     if !self.isBLEActive {
-                        // Only clear power-off memory on explicit disconnect / terminal failure;
-                        // preserve across transient drops so subsequent OFF->ON auto-cast still triggers.
-                        self.lastObservedVehiclePoweredOn = nil
-                        self.lastObservedVehicleSN = nil
                         self.disableDemoOnceBLEConnects = false
                     }
-                }
-                if case .connected(let connectedSN, _) = newState {
-                    if let prevSN = self.lastObservedVehicleSN, prevSN != connectedSN {
-                        self.lastObservedDisStatusRaw = nil
-                        self.lastObservedVehiclePoweredOn = nil
-                    }
-                    self.lastObservedVehicleSN = connectedSN
                 }
             }
         }
@@ -3367,14 +2675,8 @@ final class DashboardController: ObservableObject {
             }
         }
         bleClient.onTFTProjectionStateChanged = { [weak self] state in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let wasActive: Bool
-                if case .active = self.tftProjectionState { wasActive = true } else { wasActive = false }
-                self.tftProjectionState = state
-                if !wasActive, case .active = state, self.isStreamingToNinebot {
-                    self.streamer.notifyExternalWakeTrigger()
-                }
+            Task { @MainActor in
+                self?.tftProjectionState = state
             }
         }
         bleClient.onTFTDashboardExited = { [weak self] in
@@ -3398,7 +2700,6 @@ final class DashboardController: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.controllerState = newState
-                self.syncGearPollingModeToBLEClient()
                 if newState.isConnected && self.disableDemoOnceControllerConnects {
                     self.disableDemoOnceControllerConnects = false
                     if self.isDemoMode {
@@ -3412,9 +2713,7 @@ final class DashboardController: ObservableObject {
         }
         externalControllerClient.onTelemetryUpdated = { [weak self] data in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.controllerTelemetry = data
-                self.syncGearPollingModeToBLEClient()
+                self?.controllerTelemetry = data
             }
         }
         externalControllerClient.onConnectedDeviceUpdated = { [weak self] devName, devID in
@@ -3462,7 +2761,18 @@ final class DashboardController: ObservableObject {
         }
         bleTransport.controllerChannel.onDiscoveredDevice = { [weak self] device in
             Task { @MainActor [weak self] in
-                self?.controllerDeviceScan.receive(device)
+                guard let self else { return }
+                if let idx = self.discoveredControllerDevices.firstIndex(where: { $0.id == device.id }) {
+                    self.discoveredControllerDevices[idx] = device
+                } else {
+                    self.discoveredControllerDevices.append(device)
+                }
+                self.discoveredControllerDevices.sort { lhs, rhs in
+                    let lMatch = ExternalControllerRegistry.matchedKind(for: lhs) != nil
+                    let rMatch = ExternalControllerRegistry.matchedKind(for: rhs) != nil
+                    if lMatch != rMatch { return lMatch }
+                    return lhs.rssi > rhs.rssi
+                }
             }
         }
         smartBMSClient.onStateChanged = { [weak self] newState in
@@ -3502,7 +2812,18 @@ final class DashboardController: ObservableObject {
         }
         bleTransport.bmsChannel.onDiscoveredDevice = { [weak self] device in
             Task { @MainActor [weak self] in
-                self?.bmsDeviceScan.receive(device)
+                guard let self else { return }
+                if let idx = self.discoveredBMSDevices.firstIndex(where: { $0.id == device.id }) {
+                    self.discoveredBMSDevices[idx] = device
+                } else {
+                    self.discoveredBMSDevices.append(device)
+                }
+                self.discoveredBMSDevices.sort { lhs, rhs in
+                    let lScore = BMSDriverRegistry.inferKind(for: lhs)?.score ?? 0
+                    let rScore = BMSDriverRegistry.inferKind(for: rhs)?.score ?? 0
+                    if lScore != rScore { return lScore > rScore }
+                    return lhs.rssi > rhs.rssi
+                }
             }
         }
         bleTransport.onXiaohaReading = { [weak self] reading in
@@ -3526,9 +2847,6 @@ final class DashboardController: ObservableObject {
                     self.discoveredBLEDevices.append(device)
                 }
                 self.discoveredBLEDevices.sort { lhs, rhs in
-                    let lPair = lhs.ninebotAdvertisement?.supportsLocalPairing == true
-                    let rPair = rhs.ninebotAdvertisement?.supportsLocalPairing == true
-                    if lPair != rPair { return lPair }
                     if lhs.looksLikeNinebotSN != rhs.looksLikeNinebotSN {
                         return lhs.looksLikeNinebotSN
                     }
@@ -3546,29 +2864,6 @@ final class DashboardController: ObservableObject {
                     self.discoveredXiaohaReadings.sort { $0.rssi > $1.rssi }
                 }
             }
-        }
-        let pipelineRef = pipeline
-        streamer.onVideoDemandChanged = { [weak self] _ in
-            Task { @MainActor in
-                self?.syncBackgroundPowerState()
-            }
-        }
-        streamer.onFatalStartFailure = { [weak self] failedGen, _ in
-            Task { @MainActor [weak self] in
-                guard let self, failedGen == self.activeStreamStartGen, self.isStreamingToNinebot else { return }
-                self.stopNinebotStreaming(sendBLEStop: true, recordManualStop: false)
-            }
-        }
-        previewServer.onStreamClientCountChanged = { [weak self] _ in
-            Task { @MainActor in
-                self?.syncBackgroundPowerState()
-            }
-        }
-        previewServer.onRequestSnapshot = { [weak pipelineRef] in
-            pipelineRef?.renderOnDemandJPEG()
-        }
-        previewServer.onRequestStatus = { [weak pipelineRef] in
-            pipelineRef?.buildOnDemandStatus()
         }
         previewServer.onLog = { [weak self] msg in
             Task { @MainActor in
@@ -3597,7 +2892,7 @@ final class DashboardController: ObservableObject {
         }
         previewServer.onReady = { [weak self] actualPort in
             Task { @MainActor in
-                guard let self, self.httpPreviewEnabled else { return }
+                guard let self else { return }
                 self.activeHttpPort = actualPort
                 self.isPreviewServerRunning = true
                 self.refreshLocalIP()
@@ -3638,9 +2933,6 @@ final class DashboardController: ObservableObject {
                     default: self.demoNitroPreviewState = "auto"
                     }
                     self.pipeline.update(demoNitroState: self.demoNitroPreviewState)
-                } else if action.hasPrefix("nitro_color_") {
-                    let key = String(action.dropFirst("nitro_color_".count))
-                    self.nitroColorPreset = NitroColorPreset.fromRaw(key)
                 }
             }
         }
@@ -3692,21 +2984,13 @@ final class DashboardController: ObservableObject {
                 ? String(format: "%.1f 公里", safeRemDist / 1000.0)
                 : "\(max(10, Int((safeRemDist / 10.0).rounded()) * 10)) 米"
             let remMin = max(1, Int(ceil(safeRemDur / 60.0)))
-            let remTime: String
-            if remMin >= 60 {
-                let h = remMin / 60
-                let m = remMin % 60
-                remTime = m == 0 ? "约 \(h) 小时" : "约 \(h) 小时 \(m) 分钟"
-            } else {
-                remTime = "约 \(remMin) 分钟"
-            }
             let nextAction = navHUDState.maneuver.shortChineseAction
             let turnDist = safeTurnDist >= 1000.0
                 ? String(format: "%.1f 公里", safeTurnDist / 1000.0)
                 : "\(max(5, Int((safeTurnDist / 5.0).rounded()) * 5)) 米"
-            return "剩余 \(remDist) · \(remTime) · \(turnDist)后\(nextAction)"
+            return "剩余 \(remDist) · 约 \(remMin) 分钟 · \(turnDist)后\(nextAction)"
         default:
-            return amapKeyConfigured ? "已就绪 · 点击搜索目的地开始导航" : "请先配置您自己的高德地图 Key"
+            return amapKeyConfigured ? "已就绪 · 点击搜索目的地开始骑行导航" : "请先配置您自己的高德地图 Key"
         }
     }
 
@@ -3732,14 +3016,14 @@ final class DashboardController: ObservableObject {
             navTravelMode = mode
             navEngine.setTravelMode(mode)
         }
-        if d.object(forKey: "nd_nav_moto_avoid_highway") != nil {
-            navMotorcycleAvoidHighway = d.bool(forKey: "nd_nav_moto_avoid_highway")
-        }
         if d.object(forKey: "nd_nav_dark_map") != nil {
             navDarkMapBackdropEnabled = d.bool(forKey: "nd_nav_dark_map")
         }
         if d.object(forKey: "nd_nav_simple_mode") != nil {
             navSimpleModeEnabled = d.bool(forKey: "nd_nav_simple_mode")
+        }
+        if d.object(forKey: "nd_nav_north_up") != nil {
+            navNorthUpEnabled = d.bool(forKey: "nd_nav_north_up")
         }
         if let data = d.data(forKey: "nd_nav_recent_pois"),
            let decoded = try? JSONDecoder().decode([NavigationPOI].self, from: data) {
@@ -3835,7 +3119,6 @@ final class DashboardController: ObservableObject {
         activeKeyValidationTask = nil
         isValidatingAmapKey = false
         cancelNavigationSearch(clearResults: true)
-        clearNavigationCandidates()
         stopNavigation()
 
         do {
@@ -3930,135 +3213,6 @@ final class DashboardController: ObservableObject {
         }
     }
 
-    func clearNavigationCandidates() {
-        navCandidateRequestID &+= 1
-        activeCandidateTask?.cancel()
-        activeCandidateTask = nil
-        isLoadingCandidateRoutes = false
-        navCandidateDestination = nil
-        navCandidateRoutes = []
-        navSelectedCandidateIndex = 0
-    }
-
-    func selectCandidateRoute(index: Int) {
-        guard !navCandidateRoutes.isEmpty else { return }
-        navSelectedCandidateIndex = max(0, min(navCandidateRoutes.count - 1, index))
-    }
-
-    /// Fetches up to 3 alternative Amap routes for user selection without disturbing any active navigation session.
-    func previewNavigationRoutes(to poi: NavigationPOI) {
-        let key = storedAmapKey
-        guard !key.isEmpty else {
-            navErrorMessage = "请先配置高德地图 Key"
-            return
-        }
-        guard let originGcj = currentRiderGcj02() else {
-            navErrorMessage = "暂未获取到当前位置，请确认已开启定位权限并等待定位成功"
-            appendLog("规划可选路线失败：尚无有效 GPS 坐标", category: "NAV")
-            return
-        }
-
-        cancelNavigationSearch(clearResults: false)
-        activeCandidateTask?.cancel()
-        navCandidateRequestID &+= 1
-        let reqID = navCandidateRequestID
-        let mode = navTravelMode
-        let avoidHighway = navMotorcycleAvoidHighway
-
-        navCandidateDestination = poi
-        navCandidateRoutes = []
-        navSelectedCandidateIndex = 0
-        isLoadingCandidateRoutes = true
-        navErrorMessage = nil
-        navInfoMessage = nil
-        navSearchResults = []
-
-        activeCandidateTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let routes = try await amapClient.planRouteOptions(
-                    key: key,
-                    originGcj02: originGcj,
-                    destinationGcj02: poi.coordinate,
-                    destinationName: poi.name,
-                    mode: mode,
-                    avoidHighwayForMotorcycle: avoidHighway,
-                    maxAlternatives: 3
-                )
-                guard !Task.isCancelled,
-                      self.navCandidateRequestID == reqID,
-                      !self.storedAmapKey.isEmpty else { return }
-                navCandidateRoutes = routes
-                navSelectedCandidateIndex = 0
-                isLoadingCandidateRoutes = false
-                appendLog("高德\(mode.displayName)备选路线已获取：\(poi.name) | 共 \(routes.count) 条方案", category: "NAV")
-            } catch is CancellationError {
-                guard self.navCandidateRequestID == reqID else { return }
-                isLoadingCandidateRoutes = false
-            } catch {
-                guard self.navCandidateRequestID == reqID else { return }
-                isLoadingCandidateRoutes = false
-                navCandidateDestination = nil
-                navCandidateRoutes = []
-                navSelectedCandidateIndex = 0
-                navErrorMessage = uiMessageForNavError(error, fallback: "路线规划失败，请稍后重试")
-                appendLog("高德\(mode.displayName)多路线算路失败（code=\(diagnosticCategoryForNavError(error))）", category: "NAV")
-            }
-        }
-    }
-
-    @discardableResult
-    func confirmCandidateRouteSelection(autoSwitchTheme: Bool = true) -> Bool {
-        guard let poi = navCandidateDestination,
-              !navCandidateRoutes.isEmpty else { return false }
-        let idx = max(0, min(navCandidateRoutes.count - 1, navSelectedCandidateIndex))
-        let route = navCandidateRoutes[idx]
-
-        cancelNavigationSearch(clearResults: true)
-        activeRouteTask?.cancel()
-        activeRouteTask = nil
-        navSessionID &+= 1
-        navRouteRequestID &+= 1
-        activeDestinationPOI = poi
-        isPlanningNavRoute = false
-        isReroutingInFlight = false
-        navErrorMessage = nil
-
-        navEngine.startRoute(route, at: ProcessInfo.processInfo.systemUptime, isReroute: false)
-        pipeline.startVoiceGuidance()
-        recordRecentDestination(poi)
-        clearNavigationCandidates()
-
-        if autoSwitchTheme {
-            if !selectedTheme.capabilities.supportsNavigation {
-                selectedTheme = .navHud
-            }
-            if isDemoMode {
-                isDemoMode = false
-            }
-        }
-
-        if route.usedLongDistanceFallback {
-            navInfoMessage = "路线已就绪：\(poi.name)（超出\(route.travelMode.shortLabel)单次距离上限，已自动切换不走高速远距离路线，请注意限行标志）"
-        } else {
-            navInfoMessage = "路线已就绪：\(poi.name)"
-        }
-        appendLog(
-            String(
-                format: "已确认高德%@方案 %d：%@%@ | 总距=%.0fm | 耗时=%.0fs | 分段=%d",
-                route.travelMode.displayName,
-                idx + 1,
-                poi.name,
-                route.usedLongDistanceFallback ? "(远距离不走高速回退)" : "",
-                route.totalDistanceMeters,
-                route.totalDurationSeconds,
-                route.steps.count
-            ),
-            category: "NAV"
-        )
-        return true
-    }
-
     func startNavigation(to poi: NavigationPOI, autoSwitchTheme: Bool) {
         let key = storedAmapKey
         guard !key.isEmpty else {
@@ -4078,7 +3232,6 @@ final class DashboardController: ObservableObject {
         let sessionID = navSessionID
         let reqID = navRouteRequestID
         let mode = navTravelMode
-        let avoidHighway = navMotorcycleAvoidHighway
 
         activeDestinationPOI = poi
         navErrorMessage = nil
@@ -4089,7 +3242,8 @@ final class DashboardController: ObservableObject {
         navHUDState = NavigationHUDState(status: .planning, travelMode: mode, destinationName: poi.name)
         if autoSwitchTheme {
             if !selectedTheme.capabilities.supportsNavigation {
-                selectedTheme = .navHud
+                if themeBeforeNavigation == nil { themeBeforeNavigation = selectedTheme }
+                selectedTheme = .amapNavigation
             }
             if isDemoMode {
                 isDemoMode = false
@@ -4104,8 +3258,7 @@ final class DashboardController: ObservableObject {
                     originGcj02: originGcj,
                     destinationGcj02: poi.coordinate,
                     destinationName: poi.name,
-                    mode: mode,
-                    avoidHighwayForMotorcycle: avoidHighway
+                    mode: mode
                 )
                 guard !Task.isCancelled,
                       self.navSessionID == sessionID,
@@ -4117,20 +3270,11 @@ final class DashboardController: ObservableObject {
                 recordRecentDestination(poi)
                 isPlanningNavRoute = false
                 navSearchResults = []
-                if route.usedLongDistanceFallback {
-                    navInfoMessage = "路线已就绪：\(poi.name)（超出\(mode.shortLabel)单次距离上限，已自动切换不走高速远距离路线，请注意限行标志）"
-                } else {
-                    navInfoMessage = "路线已就绪：\(poi.name)"
-                }
+                navInfoMessage = "路线已就绪：\(poi.name)"
                 appendLog(
                     String(
-                        format: "高德%@规划成功%@：%@ | 总距=%.0fm | 耗时=%.0fs | 分段=%d",
-                        mode.displayName,
-                        route.usedLongDistanceFallback ? "(远距离不走高速回退)" : "",
-                        poi.name,
-                        route.totalDistanceMeters,
-                        route.totalDurationSeconds,
-                        route.steps.count
+                        format: "高德%@规划成功：%@ | 总距=%.0fm | 耗时=%.0fs | 分段=%d",
+                        mode.displayName, poi.name, route.totalDistanceMeters, route.totalDurationSeconds, route.steps.count
                     ),
                     category: "NAV"
                 )
@@ -4145,8 +3289,8 @@ final class DashboardController: ObservableObject {
                     navHUDState = NavigationHUDState(status: .error, travelMode: mode)
                 }
                 isPlanningNavRoute = false
-                navErrorMessage = uiMessageForNavError(error, fallback: "路线规划失败，请稍后重试")
-                appendLog("高德\(mode.displayName)算路失败（code=\(diagnosticCategoryForNavError(error))）", category: "NAV")
+                navErrorMessage = uiMessageForNavError(error, fallback: "骑行路线规划失败，请稍后重试")
+                appendLog("高德骑行算路失败（code=\(diagnosticCategoryForNavError(error))）", category: "NAV")
             }
         }
     }
@@ -4165,6 +3309,10 @@ final class DashboardController: ObservableObject {
         isPlanningNavRoute = false
         isReroutingInFlight = false
         navInfoMessage = nil
+        if let previousTheme = themeBeforeNavigation, !selectedTheme.capabilities.supportsNavigation {
+            selectedTheme = previousTheme
+        }
+        themeBeforeNavigation = nil
         appendLog("已结束高德骑行导航", category: "NAV")
     }
 
@@ -4187,6 +3335,10 @@ final class DashboardController: ObservableObject {
         isPlanningNavRoute = false
         isReroutingInFlight = false
         navInfoMessage = "已到达\(label)，导航已自动结束"
+        if let previousTheme = themeBeforeNavigation, !selectedTheme.capabilities.supportsNavigation {
+            selectedTheme = previousTheme
+        }
+        themeBeforeNavigation = nil
     }
 
     func clearRecentNavDestinations() {
@@ -4208,7 +3360,6 @@ final class DashboardController: ObservableObject {
         isReroutingInFlight = true
         appendLog("检测到偏航，自动重新规划至「\(current.destinationName)」", category: "NAV")
 
-        let avoidHighway = navMotorcycleAvoidHighway
         activeRouteTask?.cancel()
         activeRouteTask = Task { [weak self] in
             guard let self else { return }
@@ -4218,8 +3369,7 @@ final class DashboardController: ObservableObject {
                     originGcj02: originGcj,
                     destinationGcj02: current.destination,
                     destinationName: current.destinationName,
-                    mode: current.travelMode,
-                    avoidHighwayForMotorcycle: avoidHighway
+                    mode: current.travelMode
                 )
                 guard !Task.isCancelled,
                       self.navSessionID == sessionID,
