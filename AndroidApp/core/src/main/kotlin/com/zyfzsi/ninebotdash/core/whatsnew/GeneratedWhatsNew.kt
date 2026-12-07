@@ -8,35 +8,44 @@ package com.zyfzsi.ninebotdash.core.whatsnew
 
 object WhatsNewCatalog {
     val current: WhatsNewRelease = WhatsNewRelease(
-        version = "1.6.3",
-        releaseKey = "1.6.3",
+        version = "1.6.7",
+        releaseKey = "1.6.7",
         title = "版本更新",
-        subtitle = "来看看这次的新作品和新功能",
+        subtitle = "来看看这次社区创作者们带来的新主题和新功能",
         authorWorks = listOf(
             WhatsNewAuthorWork(
-                author = "cixiangtao",
-                authorUrl = "https://github.com/cixiangtao",
-                thanks = "非常感谢 cixiangtao 带来两套新主题，还贡献了主题页交互思路并修了纯手机测速问题！",
+                author = "SilenceXSJ",
+                authorUrl = "https://github.com/SilenceXSJ",
+                thanks = "非常感谢 SilenceXSJ 连投两套高完成度社区主题，细节和全尺寸适配都很到位！",
                 works = listOf(
-                    WhatsNewWorkItem(title = "风切线", summary = "弯线赛道风格，动感利落。", themeId = "windline"),
-                    WhatsNewWorkItem(title = "星轨邮局", summary = "深夜星兔主题，治愈好看。", themeId = "orbitalpost")
+                    WhatsNewWorkItem(title = "明日香 · 贰号机", summary = "纯矢量绘制的插入栓座舱与双层八角光框，发梢随风轻摆，小屏给转向指引、大屏能展开无框地图。", themeId = "asuka"),
+                    WhatsNewWorkItem(title = "流光速域", summary = "透视光轨配 26 格渐变斜刻度与双侧功率弧，给油松油层次分明，巡航读数清爽利落。", themeId = "chromaflux")
                 )
             ),
             WhatsNewAuthorWork(
-                author = "NineKi97",
-                authorUrl = "https://github.com/NineKi97",
-                thanks = "感谢 NineKi97 实车测出 5 寸仪表日夜字色方案，白天黑夜都能看清！",
+                author = "JZSTAR01",
+                authorUrl = "https://github.com/JZSTAR01",
+                thanks = "非常感谢 JZSTAR01 带来三套会随车速进化的二次元三挡变阻器动态主题！",
                 works = listOf(
-                    WhatsNewWorkItem(title = "5 寸仪表日夜字色", summary = "支持跟随主题自动切换，也可手动选白字或黑字。", themeId = null)
+                    WhatsNewWorkItem(title = "哈吉喵", summary = "随着车速和油门从猫娘一路进化到星穹神女，眨眼摇尾动效很灵动。", themeId = "hajimiao"),
+                    WhatsNewWorkItem(title = "蓝色大肥鱼", summary = "深海鲸鱼娘随车速三段变身，搭配温润变色光影与导航同屏。", themeId = "bigfish"),
+                    WhatsNewWorkItem(title = "傲娇大小姐", summary = "暖橘贵族风大小姐三段形态平滑过渡，歪头流苏和圣光权杖细节满满。", themeId = "claudenoble")
+                )
+            ),
+            WhatsNewAuthorWork(
+                author = "chang797",
+                authorUrl = "https://github.com/chang797",
+                thanks = "非常感谢 chang797 贡献经典黄底机械功率表主题，指针回弹手感十足！",
+                works = listOf(
+                    WhatsNewWorkItem(title = "Ferrari Giallo", summary = "金色机械大表盘搭配每 1000 W 进一虚拟挡与阻尼指针，无蓝牙时自动切为加减速 G 值表。", themeId = "studio4580012345")
                 )
             )
         ),
         features = listOf(
-            WhatsNewFeatureItem(icon = WhatsNewFeatureIcon.PALETTE, title = "主题页与收藏", summary = "顶部直接切主题页，支持按风格筛选和收藏常用主题。"),
-            WhatsNewFeatureItem(icon = WhatsNewFeatureIcon.BOLT, title = "氮气加速特效", summary = "设置里可开启，触发氮气或猛加速时亮起紫色穿梭特效。"),
-            WhatsNewFeatureItem(icon = WhatsNewFeatureIcon.BATTERY, title = "蓝宝计量板", summary = "支持蓝牙连接蓝宝计量模块，随时看电量和功率。"),
-            WhatsNewFeatureItem(icon = WhatsNewFeatureIcon.SPARKLES, title = "版本更新提示", summary = "以后每次更新打开就能看到社区新作品和新功能。")
+            WhatsNewFeatureItem(icon = WhatsNewFeatureIcon.BOLT, title = "新增「脉冲档域」九号蓝牙换挡主题", summary = "九号连蓝牙后读取实车档位，每次切档都会居中弹出大字档位并全屏斜切变色。"),
+            WhatsNewFeatureItem(icon = WhatsNewFeatureIcon.NAVIGATION, title = "导航支持多路线挑选、摩托车模式与长途规划", summary = "出发前可挑最多 3 条备选路线，并支持摩托车导航与跨城长距离骑行规划。"),
+            WhatsNewFeatureItem(icon = WhatsNewFeatureIcon.SPARKLES, title = "氮气爆发支持延迟与实时灵敏度调节", summary = "可在设置里自由调整频闪延迟（0–3 秒）和触发灵敏度，大油门提速的视觉节奏更跟手。")
         ),
-        bugfixSummary = "修复了若干 bug（笑），用起来更稳了。"
+        bugfixSummary = "修复了若干 bug（笑），顺手优化了切档读取和立绘主题内存占用，用起来更稳了。"
     )
 }
