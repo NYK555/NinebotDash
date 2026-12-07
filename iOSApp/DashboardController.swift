@@ -24,6 +24,73 @@ final class DashboardPreviewStore: ObservableObject {
 
 /// Dedicated non-MainActor offscreen rendering & streaming loop so lock-screen/background
 /// frames keep running smoothly with clean actor isolation.
+private final class NavigationVoiceCoach {
+    private let synthesizer = AVSpeechSynthesizer()
+    private var enabled = false
+    private var lastManeuver = ""
+    private var lastDistance = Double.infinity
+    private var spokenThresholds = Set<Int>()
+    private var lastSpokenKey = ""
+    private var lastSpokenAt = 0.0
+
+    func start() {
+        enabled = true
+        reset()
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? session.setActive(true)
+    }
+
+    func stop() {
+        enabled = false
+        synthesizer.stopSpeaking(at: .immediate)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        reset()
+    }
+
+    func reset() {
+        lastManeuver = ""
+        lastDistance = .infinity
+        spokenThresholds.removeAll()
+        lastSpokenKey = ""
+        lastSpokenAt = 0
+    }
+
+    func update(state: NavigationHUDState, now: Double) {
+        guard enabled else { return }
+        if state.status == .arrived {
+            speak("已到达\(state.destinationName.isEmpty ? "目的地" : state.destinationName)", key: "arrived", now: now, cooldown: 1.5)
+            return
+        }
+        if state.status == .rerouting {
+            speak("已偏航，正在重新规划路线", key: "rerouting", now: now, cooldown: 8)
+            return
+        }
+        guard state.status == .navigating else { return }
+        let distance = state.nextTurnDistanceMeters.isFinite ? max(0, state.nextTurnDistanceMeters) : 0
+        let maneuver = state.maneuver.rawValue
+        if maneuver != lastManeuver { spokenThresholds.removeAll() }
+        for threshold in [300, 150, 50] where distance <= Double(threshold) && lastDistance > Double(threshold) && !spokenThresholds.contains(threshold) {
+            spokenThresholds.insert(threshold)
+            let meters = threshold >= 100 ? Int(distance / 10) * 10 : Int(distance)
+            speak("前方\(meters)米\(state.maneuver.shortChineseAction)", key: "\(threshold)-\(maneuver)", now: now, cooldown: 1.2)
+            break
+        }
+        lastManeuver = maneuver
+        lastDistance = distance
+    }
+
+    private func speak(_ text: String, key: String, now: Double, cooldown: Double) {
+        guard !text.isEmpty, key != lastSpokenKey || now - lastSpokenAt >= cooldown else { return }
+        lastSpokenKey = key
+        lastSpokenAt = now
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        utterance.rate = 0.50
+        synthesizer.speak(utterance)
+    }
+}
+
 private final class RenderPipeline {
     private let queue = DispatchQueue(label: "NinebotDash.render", qos: .userInitiated)
     private let lock = NSLock()
@@ -43,6 +110,8 @@ private final class RenderPipeline {
     private let bleTransport: CoreBluetoothTransport
     private let navEngine: CyclingNavigationEngine
     private let tileProcessor: DarkMapTileProcessor
+    /// Turn-by-turn voice guidance (TTS). Ducks other audio while speaking.
+    private let navigationVoiceCoach = NavigationVoiceCoach()
     /// Amap weather + rain alert (Spec §5.2); reuses the rider's navigation Amap Key.
     private let weatherService = AmapWeatherService(client: AmapWebServiceClient())
     /// Demo-mode rain alert anchor so the shared banner can be previewed without a Key.
@@ -209,6 +278,18 @@ private final class RenderPipeline {
     func resetFrameGate() {
         queue.async { [weak self] in
             self?.frameGate.reset()
+        }
+    }
+
+    func startVoiceGuidance() {
+        queue.async { [weak self] in
+            self?.navigationVoiceCoach.start()
+        }
+    }
+
+    func stopVoiceGuidance() {
+        queue.async { [weak self] in
+            self?.navigationVoiceCoach.stop()
         }
     }
 
@@ -547,6 +628,8 @@ private final class RenderPipeline {
                 fixUptime: liveCoord?.fixUptime,
                 simpleMode: effectiveSimpleNav
             )
+            // Feed live HUD state to the voice coach (ducks other audio while speaking).
+            navigationVoiceCoach.update(state: navOut.hudState, now: now)
             if navOut.hudState.status == .arrived {
                 let arrivedDestination = navOut.hudState.destinationName
                 let travelMode = navOut.hudState.travelMode
@@ -3941,6 +4024,7 @@ final class DashboardController: ObservableObject {
         navErrorMessage = nil
 
         navEngine.startRoute(route, at: ProcessInfo.processInfo.systemUptime, isReroute: false)
+        startVoiceGuidance()
         recordRecentDestination(poi)
         clearNavigationCandidates()
 
@@ -4028,6 +4112,7 @@ final class DashboardController: ObservableObject {
                       !self.storedAmapKey.isEmpty,
                       !self.isDemoMode else { return }
                 navEngine.startRoute(route, at: ProcessInfo.processInfo.systemUptime, isReroute: false)
+                startVoiceGuidance()
                 recordRecentDestination(poi)
                 isPlanningNavRoute = false
                 navSearchResults = []
@@ -4071,6 +4156,7 @@ final class DashboardController: ObservableObject {
         activeRouteTask?.cancel()
         activeRouteTask = nil
         activeDestinationPOI = nil
+        stopVoiceGuidance()
         navEngine.stopNavigation()
         tileProcessor.clearCache()
         pipeline.resetFrameGate()
@@ -4093,6 +4179,7 @@ final class DashboardController: ObservableObject {
         activeRouteTask?.cancel()
         activeRouteTask = nil
         activeDestinationPOI = nil
+        stopVoiceGuidance()
         tileProcessor.clearCache()
         pipeline.resetFrameGate()
         navHUDState = NavigationHUDState(travelMode: navTravelMode)
@@ -4140,6 +4227,7 @@ final class DashboardController: ObservableObject {
                       !self.isDemoMode,
                       self.navEngine.currentRoute != nil else { return }
                 navEngine.startRoute(route, at: ProcessInfo.processInfo.systemUptime, isReroute: true)
+                startVoiceGuidance()
                 isReroutingInFlight = false
                 appendLog(String(format: "偏航重算成功：新距离=%.0fm", route.totalDistanceMeters), category: "NAV")
             } catch is CancellationError {
