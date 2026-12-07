@@ -563,18 +563,6 @@ fun NavigationSheet(
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("北向朝上", color = Color.White, fontSize = 13.5.sp)
-                        Text(
-                            if (state.navNorthUp) "地图固定北向朝上，不随骑行方向旋转" else "车头朝上（默认）：地图随骑行方向旋转，前进方向始终朝上",
-                            color = DashColors.TextSecondary,
-                            fontSize = 11.5.sp
-                        )
-                    }
-                    Switch(checked = state.navNorthUp, onCheckedChange = onNorthUpChange)
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             "显示暗黑街道底图",
                             color = if (state.navSimpleModeEnabled) DashColors.TextSecondary else Color.White,
@@ -591,6 +579,18 @@ fun NavigationSheet(
                         onCheckedChange = onDarkMapBackdropChange,
                         enabled = !state.navSimpleModeEnabled
                     )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("北向朝上", color = Color.White, fontSize = 13.5.sp)
+                        Text(
+                            if (state.navNorthUp) "地图固定北向朝上，不随骑行方向旋转" else "车头朝上（默认）：地图随骑行方向旋转，前进方向始终朝上",
+                            color = DashColors.TextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    Switch(checked = state.navNorthUp, onCheckedChange = onNorthUpChange)
                 }
             }
 
