@@ -10,6 +10,7 @@ import Foundation
 import Network
 import SwiftUI
 import UIKit
+import AVFoundation
 
 #if canImport(NinebotDashCore)
 import NinebotDashCore
@@ -4024,7 +4025,7 @@ final class DashboardController: ObservableObject {
         navErrorMessage = nil
 
         navEngine.startRoute(route, at: ProcessInfo.processInfo.systemUptime, isReroute: false)
-        startVoiceGuidance()
+        pipeline.startVoiceGuidance()
         recordRecentDestination(poi)
         clearNavigationCandidates()
 
@@ -4112,7 +4113,7 @@ final class DashboardController: ObservableObject {
                       !self.storedAmapKey.isEmpty,
                       !self.isDemoMode else { return }
                 navEngine.startRoute(route, at: ProcessInfo.processInfo.systemUptime, isReroute: false)
-                startVoiceGuidance()
+                pipeline.startVoiceGuidance()
                 recordRecentDestination(poi)
                 isPlanningNavRoute = false
                 navSearchResults = []
@@ -4156,7 +4157,7 @@ final class DashboardController: ObservableObject {
         activeRouteTask?.cancel()
         activeRouteTask = nil
         activeDestinationPOI = nil
-        stopVoiceGuidance()
+        pipeline.stopVoiceGuidance()
         navEngine.stopNavigation()
         tileProcessor.clearCache()
         pipeline.resetFrameGate()
@@ -4179,7 +4180,7 @@ final class DashboardController: ObservableObject {
         activeRouteTask?.cancel()
         activeRouteTask = nil
         activeDestinationPOI = nil
-        stopVoiceGuidance()
+        pipeline.stopVoiceGuidance()
         tileProcessor.clearCache()
         pipeline.resetFrameGate()
         navHUDState = NavigationHUDState(travelMode: navTravelMode)
@@ -4227,7 +4228,7 @@ final class DashboardController: ObservableObject {
                       !self.isDemoMode,
                       self.navEngine.currentRoute != nil else { return }
                 navEngine.startRoute(route, at: ProcessInfo.processInfo.systemUptime, isReroute: true)
-                startVoiceGuidance()
+                pipeline.startVoiceGuidance()
                 isReroutingInFlight = false
                 appendLog(String(format: "偏航重算成功：新距离=%.0fm", route.totalDistanceMeters), category: "NAV")
             } catch is CancellationError {
