@@ -1756,73 +1756,7 @@ private struct SettingsSheet: View {
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
-            settingsForm
-        }
-        .tint(DS.accent)
-        .onChange(of: controller.dashboardModel) { model in
-            if model.brand == .zeeho {
-                navigationPath.removeAll { $0 == .ble || $0 == .bikeLaunchAutomation }
-            }
-        }
-    }
-
-
-    /// Extracted Form contents so the body type-checks quickly (huge Form bodies can exceed
-    /// Swift type-check budget when the module grows).
-    @ViewBuilder
-    private var settingsForm: some View {
-        Form {
-        formAppearance
-        formFunctions
-        formDashboard
-        formSpeedGauge
-        formWebPreview
-        formAbout
-            }
-            .navigationTitle("设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") { dismiss() }
-                        .fontWeight(.semibold)
-                }
-            }
-            .navigationDestination(for: Subpage.self) { subpage in
-                switch subpage {
-                case .navigation:
-                    NavigationSheetView(
-                        controller: controller,
-                        embedsInNavigationStack: false,
-                        onDone: popSubpage
-                    )
-                case .battery:
-                    BatterySettingsView(
-                        controller: controller,
-                        embedsInNavigationStack: false,
-                        onDone: popSubpage
-                    )
-                case .ble:
-                    BLESettingsView(
-                        controller: controller,
-                        initialPage: .settings,
-                        embedsInNavigationStack: false,
-                        onDone: popSubpage
-                    )
-                case .bikeLaunchAutomation:
-                    BikeLaunchAutomationView(onDone: popSubpage)
-                case .externalController:
-                    ExternalControllerSettingsView(
-                        controller: controller,
-                        embedsInNavigationStack: false,
-                        onDone: popSubpage
-                    )
-                }
-        }
-    }
-
-    /// Extracted settings section to keep type-checking fast.
-    @ViewBuilder
-    private var formAppearance: some View {
+            Form {
                 Section("面板外观") {
                     Picker("面板外观", selection: $appearance) {
                         ForEach(PanelAppearance.allCases, id: \.self) { choice in
@@ -1831,11 +1765,7 @@ private struct SettingsSheet: View {
                     }
                     .pickerStyle(.segmented)
                 }
-    }
 
-    /// Extracted settings section to keep type-checking fast.
-    @ViewBuilder
-    private var formFunctions: some View {
                 Section("功能") {
                     NavigationLink(value: Subpage.navigation) {
                         SettingsLabel(
@@ -1886,11 +1816,7 @@ private struct SettingsSheet: View {
                         )
                     }
                 }
-    }
 
-    /// Extracted settings section to keep type-checking fast.
-    @ViewBuilder
-    private var formDashboard: some View {
                 Section {
                     Menu {
                         ForEach(NinebotDashboardModel.groupedByBrand) { group in
@@ -1995,11 +1921,7 @@ private struct SettingsSheet: View {
                 } header: {
                     Text("仪表与投屏")
                 }
-    }
 
-    /// Extracted settings section to keep type-checking fast.
-    @ViewBuilder
-    private var formSpeedGauge: some View {
                 Section("测速与表盘") {
                     if controller.dashboardModel.brand != .zeeho {
                         Toggle(isOn: $controller.preferBLETelemetry) {
@@ -2012,9 +1934,11 @@ private struct SettingsSheet: View {
                     let nitroRGB = controller.nitroColorPreset.swatchRGB
                     let nitroTint = Color(red: nitroRGB.r / 255.0, green: nitroRGB.g / 255.0, blue: nitroRGB.b / 255.0)
                     let nitroImmediate = controller.nitroStrobeDelaySec <= 0.01
-                    let nitroDelayBrief = nitroImmediate
-                        ? "检测到触发立即进入纯氮气"
-                        : String(format: "双侧先爆闪 %.1f 秒再穿梭进入纯氮气", controller.nitroStrobeDelaySec)
+                    let nitroDelayBrief = controller.selectedTheme.capabilities.hasCustomNitroEffect
+                        ? "当前主题内置专属氮气特效（其他主题使用默认氮气）"
+                        : (nitroImmediate
+                            ? "检测到触发立即进入纯氮气"
+                            : String(format: "双侧先爆闪 %.1f 秒再穿梭进入纯氮气", controller.nitroStrobeDelaySec))
                     Toggle(isOn: $controller.nitroEnabled) {
                         SettingsLabel(
                             title: "氮气加速特效",
@@ -2178,11 +2102,7 @@ private struct SettingsSheet: View {
                     }
                     .padding(.vertical, 4)
                 }
-    }
 
-    /// Extracted settings section to keep type-checking fast.
-    @ViewBuilder
-    private var formWebPreview: some View {
                 Section("网页预览服务") {
                     Toggle(isOn: Binding(
                         get: { controller.isPreviewServerRunning },
@@ -2237,11 +2157,7 @@ private struct SettingsSheet: View {
                         }
                     }
                 }
-    }
 
-    /// Extracted settings section to keep type-checking fast.
-    @ViewBuilder
-    private var formAbout: some View {
                 Section("关于") {
                     LabeledContent("版本", value: controller.appVersionLabel)
                     Button {
@@ -2282,6 +2198,53 @@ private struct SettingsSheet: View {
                     SettingsNavRow(title: "免费声明与使用步骤", icon: "info.circle", tint: DS.amber, action: onOpenWelcomeNotice)
                     LabeledContent("本机地址", value: controller.localIP)
                 }
+            }
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .fontWeight(.semibold)
+                }
+            }
+            .navigationDestination(for: Subpage.self) { subpage in
+                switch subpage {
+                case .navigation:
+                    NavigationSheetView(
+                        controller: controller,
+                        embedsInNavigationStack: false,
+                        onDone: popSubpage
+                    )
+                case .battery:
+                    BatterySettingsView(
+                        controller: controller,
+                        embedsInNavigationStack: false,
+                        onDone: popSubpage
+                    )
+                case .ble:
+                    BLESettingsView(
+                        controller: controller,
+                        initialPage: .settings,
+                        embedsInNavigationStack: false,
+                        onDone: popSubpage
+                    )
+                case .bikeLaunchAutomation:
+                    BikeLaunchAutomationView(onDone: popSubpage)
+                case .externalController:
+                    ExternalControllerSettingsView(
+                        controller: controller,
+                        embedsInNavigationStack: false,
+                        onDone: popSubpage
+                    )
+                }
+            }
+        }
+        .tint(DS.accent)
+        .onChange(of: controller.dashboardModel) { model in
+            if model.brand == .zeeho {
+                navigationPath.removeAll { $0 == .ble || $0 == .bikeLaunchAutomation }
+            }
+        }
     }
 
     private func popSubpage() {
