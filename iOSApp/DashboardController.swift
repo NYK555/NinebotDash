@@ -35,21 +35,21 @@ final class DashboardPreviewStore: ObservableObject {
 import Foundation
 
 /// Delivery urgency for a single announcement.
-public enum VoiceAnnouncePriority: Int, Sendable, Comparable {
+enum VoiceAnnouncePriority: Int, Sendable, Comparable {
     case normal = 1
     case high = 2
 
-    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
 /// Distance bands at which a turn is announced. Mutually exclusive ranges, not thresholds.
 /// A step is announced at most three times: 500 m, 200 m, 50 m.
-public enum VoiceAnnounceTier: Int, CaseIterable, Sendable, Comparable {
+enum VoiceAnnounceTier: Int, CaseIterable, Sendable, Comparable {
     case fiveHundred = 0
     case twoHundred = 1
     case fifty = 2
 
-    public var thresholdMeters: Double {
+    var thresholdMeters: Double {
         switch self {
         case .fiveHundred: return 500
         case .twoHundred: return 200
@@ -57,25 +57,25 @@ public enum VoiceAnnounceTier: Int, CaseIterable, Sendable, Comparable {
         }
     }
 
-    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 
     /// The single band covering `meters`, or `nil` when the turn is farther than 500 m / unusable.
-    public static func tier(forMeters meters: Double) -> VoiceAnnounceTier? {
+    static func tier(forMeters meters: Double) -> VoiceAnnounceTier? {
         guard meters.isFinite, meters >= 0, meters <= 500 else { return nil }
         return allCases.reversed().first { meters <= $0.thresholdMeters }
     }
 }
 
 /// How chatty guidance should be.
-public enum VoiceAnnounceDensity: String, CaseIterable, Hashable, Sendable, Identifiable {
+enum VoiceAnnounceDensity: String, CaseIterable, Hashable, Sendable, Identifiable {
     case quiet
     case standard
     case detailed
 
-    public var id: String { rawValue }
+    var id: String { rawValue }
 
     /// Minimum gap between two ordinary turn cues.
-    public var minGapSeconds: TimeInterval {
+    var minGapSeconds: TimeInterval {
         switch self {
         case .quiet: return 20
         case .standard: return 10
@@ -83,9 +83,9 @@ public enum VoiceAnnounceDensity: String, CaseIterable, Hashable, Sendable, Iden
         }
     }
 
-    public var includesFiveHundredCue: Bool { self != .quiet }
+    var includesFiveHundredCue: Bool { self != .quiet }
 
-    public var displayName: String {
+    var displayName: String {
         switch self {
         case .quiet: return "简洁"
         case .standard: return "标准"
@@ -93,7 +93,7 @@ public enum VoiceAnnounceDensity: String, CaseIterable, Hashable, Sendable, Iden
         }
     }
 
-    public var summary: String {
+    var summary: String {
         switch self {
         case .quiet: return "间隔 20 秒，不播 500 米提前提示"
         case .standard: return "间隔 10 秒，三个档位齐全"
@@ -117,30 +117,30 @@ struct VoiceAnnouncement: Equatable, Sendable {
 }
 
 /// Pure decision layer: decides *what* to announce and *when*, never how to speak it.
-public struct VoiceAnnouncementPlanner: Sendable {
-    public private(set) var epoch: UInt64 = 0
-    public var density: VoiceAnnounceDensity
+struct VoiceAnnouncementPlanner: Sendable {
+    private(set) var epoch: UInt64 = 0
+    var density: VoiceAnnounceDensity
 
     private var spoken: Set<VoiceAnnounceKey> = []
     private var arrivalAnnounced = false
     private var lastNormalCueAt: TimeInterval = -.infinity
 
-    public init(density: VoiceAnnounceDensity = .standard) {
+    init(density: VoiceAnnounceDensity = .standard) {
         self.density = density
     }
 
     /// Starts a new route generation (first plan or a successful reroute).
-    public mutating func beginRoute() {
+    mutating func beginRoute() {
         epoch &+= 1
         spoken.removeAll(keepingCapacity: true)
         arrivalAnnounced = false
         lastNormalCueAt = -.infinity
     }
 
-    public mutating func endRoute() { beginRoute() }
+    mutating func endRoute() { beginRoute() }
 
     /// Feeds one HUD sample; returns the line to speak, or `nil` when nothing is due.
-    public mutating func plan(hud: NavigationHUDState, now: TimeInterval) -> VoiceAnnouncement? {
+    mutating func plan(hud: NavigationHUDState, now: TimeInterval) -> VoiceAnnouncement? {
         guard hud.status == .navigating || hud.status == .rerouting else { return nil }
         guard !hud.isDemoRoute else { return nil }
 
@@ -204,7 +204,7 @@ public struct VoiceAnnouncementPlanner: Sendable {
 
     // MARK: - Event wording
 
-    public static func planningSucceeded(destination: String, totalMeters: Double) -> VoiceAnnouncement {
+    static func planningSucceeded(destination: String, totalMeters: Double) -> VoiceAnnouncement {
         VoiceAnnouncement(
             text: "已为您规划到\(destination)的路线，全程\(routeDistanceText(totalMeters))",
             tier: nil,
@@ -212,19 +212,19 @@ public struct VoiceAnnouncementPlanner: Sendable {
         )
     }
 
-    public static func rerouting() -> VoiceAnnouncement {
+    static func rerouting() -> VoiceAnnouncement {
         VoiceAnnouncement(text: "已偏航，正在重新规划路线", tier: nil, priority: .high)
     }
 
-    public static func rerouteSucceeded(destination: String) -> VoiceAnnouncement {
+    static func rerouteSucceeded(destination: String) -> VoiceAnnouncement {
         VoiceAnnouncement(text: "已重新规划路线，继续前往\(destination)", tier: nil, priority: .high)
     }
 
-    public static func arrived() -> VoiceAnnouncement {
+    static func arrived() -> VoiceAnnouncement {
         VoiceAnnouncement(text: "已到达目的地，导航结束", tier: nil, priority: .high)
     }
 
-    public static func sample() -> VoiceAnnouncement {
+    static func sample() -> VoiceAnnouncement {
         VoiceAnnouncement(text: "前方 200 米左转，进入望京街", tier: .twoHundred, priority: .high)
     }
 
