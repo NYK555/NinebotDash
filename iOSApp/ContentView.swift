@@ -1920,11 +1920,9 @@ private struct SettingsSheet: View {
                     let nitroRGB = controller.nitroColorPreset.swatchRGB
                     let nitroTint = Color(red: nitroRGB.r / 255.0, green: nitroRGB.g / 255.0, blue: nitroRGB.b / 255.0)
                     let nitroImmediate = controller.nitroStrobeDelaySec <= 0.01
-                    let nitroDelayBrief = controller.selectedTheme.capabilities.hasCustomNitroEffect
-                        ? "当前主题内置专属氮气特效（其他主题使用默认氮气）"
-                        : (nitroImmediate
-                            ? "检测到触发立即进入纯氮气"
-                            : String(format: "双侧先爆闪 %.1f 秒再穿梭进入纯氮气", controller.nitroStrobeDelaySec))
+                    let nitroDelayBrief = nitroImmediate
+                        ? "检测到触发立即进入纯氮气"
+                        : String(format: "双侧先爆闪 %.1f 秒再穿梭进入纯氮气", controller.nitroStrobeDelaySec)
                     Toggle(isOn: $controller.nitroEnabled) {
                         SettingsLabel(
                             title: "氮气加速特效",
@@ -2246,9 +2244,9 @@ private struct SettingsSheet: View {
     }
 
     /// Extracted from the dashboard-size Menu: this 5-level nested ForEach/Section/Button
-    /// block can exceed Swift's type-check budget when inlined, causing intermittent
-    /// "unable to type-check this expression" build failures. Breaking it into its own
-    /// @ViewBuilder property keeps the body type-check fast. No behaviour change.
+    /// block can exceed Swift's type-check budget when inlined (intermittent
+    /// "unable to type-check this expression" failure). Moving it into its own @ViewBuilder
+    /// property keeps the body type-check fast. No behaviour change.
     @ViewBuilder
     private var dashboardModelMenuItems: some View {
         ForEach(NinebotDashboardModel.groupedByBrand) { group in
