@@ -1780,11 +1780,7 @@ private struct SettingsSheet: View {
             .navigationDestination(for: Subpage.self) { subpage in
                 switch subpage {
                 case .navigation:
-                    NavigationSheetView(
-                        controller: controller,
-                        embedsInNavigationStack: false,
-                        onDone: popSubpage
-                    )
+                    NavigationSheetView(controller: controller)
                 case .battery:
                     BatterySettingsView(
                         controller: controller,
