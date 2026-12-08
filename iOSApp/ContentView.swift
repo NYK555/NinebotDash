@@ -1819,21 +1819,7 @@ private struct SettingsSheet: View {
 
                 Section {
                     Menu {
-                        ForEach(NinebotDashboardModel.groupedByBrand) { group in
-                            Section(group.brand.displayName) {
-                                ForEach(group.models) { model in
-                                    Button {
-                                        controller.dashboardModel = model
-                                    } label: {
-                                        Text(model.compactTitle)
-                                        Text(model.pickerSubtitle)
-                                        if model == controller.dashboardModel {
-                                            Image(systemName: "checkmark")
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        dashboardModelMenuItems
                     } label: {
                         HStack(spacing: 12) {
                             SettingsLabel(
@@ -2257,6 +2243,29 @@ private struct SettingsSheet: View {
             return controller.targetFps >= 60
         }
         return controller.targetFps > 15
+    }
+
+    /// Extracted from the dashboard-size Menu: this 5-level nested ForEach/Section/Button
+    /// block can exceed Swift's type-check budget when inlined, causing intermittent
+    /// "unable to type-check this expression" build failures. Breaking it into its own
+    /// @ViewBuilder property keeps the body type-check fast. No behaviour change.
+    @ViewBuilder
+    private var dashboardModelMenuItems: some View {
+        ForEach(NinebotDashboardModel.groupedByBrand) { group in
+            Section(group.brand.displayName) {
+                ForEach(group.models) { model in
+                    Button {
+                        controller.dashboardModel = model
+                    } label: {
+                        Text(model.compactTitle)
+                        Text(model.pickerSubtitle)
+                        if model == controller.dashboardModel {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private var fpsHint: String {
