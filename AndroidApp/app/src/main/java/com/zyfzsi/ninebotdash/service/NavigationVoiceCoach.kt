@@ -26,6 +26,7 @@ class NavigationVoiceCoach(context: Context) : TextToSpeech.OnInitListener {
     private var lastStatus = ""
     private var lastSpokenKey = ""
     private var lastSpokenAtMs = 0L
+    private var voiceVolume = 0.8f
 
     private val thresholds = intArrayOf(300, 150, 50)
 
@@ -140,7 +141,13 @@ class NavigationVoiceCoach(context: Context) : TextToSpeech.OnInitListener {
         lastSpokenAtMs = nowMs
         mainHandler.post {
             if (!enabled || !ready || !requestAudioFocus()) return@post
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ninebot-nav-$nowMs")
+            val params = android.os.Bundle().apply {
+                putString(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC.toString())
+                // Keep the app setting as a relative multiplier; the phone volume keys
+                // continue to control the system media stream.
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, voiceVolume)
+            }
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, "ninebot-nav-$nowMs")
         }
     }
 

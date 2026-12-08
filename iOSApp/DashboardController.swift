@@ -539,16 +539,8 @@ final class VoiceNavigationManager: NSObject {
     }
 
     private static func resolveVoice() -> AVSpeechSynthesisVoice? {
-        let chinese = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("zh") }
-        let ranked = chinese.sorted { lhs, rhs in
-            if lhs.quality.rawValue != rhs.quality.rawValue {
-                return lhs.quality.rawValue > rhs.quality.rawValue
-            }
-            return lhs.language < rhs.language
-        }
-        if let zhCN = ranked.first(where: { $0.language == "zh-CN" }) ?? ranked.first {
-            return zhCN
-        }
+        // Keep the original system Mandarin voice used by the earlier implementation.
+        // Do not rank installed enhanced voices: that changes the rider's familiar voice.
         return AVSpeechSynthesisVoice(language: "zh-CN")
     }
 
