@@ -1942,37 +1942,7 @@ private struct SettingsSheet: View {
                                     Button {
                                         controller.nitroColorPreset = preset
                                     } label: {
-                                        HStack(spacing: 5) {
-                                            if preset.isRainbow {
-                                                Circle()
-                                                    .fill(
-                                                        AngularGradient(
-                                                            colors: [.cyan, .purple, .pink, .orange, .yellow, .green, .cyan],
-                                                            center: .center
-                                                        )
-                                                    )
-                                                    .frame(width: 9, height: 9)
-                                            } else {
-                                                Circle()
-                                                    .fill(swatch)
-                                                    .frame(width: 9, height: 9)
-                                            }
-                                            Text(preset.shortLabel)
-                                                .font(.caption.weight(isSel ? .semibold : .medium))
-                                                .foregroundStyle(isSel ? .primary : .secondary)
-                                                .lineLimit(1)
-                                        }
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 8)
-                                        .padding(.horizontal, 4)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                .fill(isSel ? swatch.opacity(0.18) : Color.secondary.opacity(0.08))
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                .strokeBorder(isSel ? swatch.opacity(0.85) : Color.secondary.opacity(0.22), lineWidth: 1)
-                                        )
+                                        nitroColorSwatchLabel(preset: preset, swatch: swatch, isSel: isSel)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -2264,6 +2234,45 @@ private struct SettingsSheet: View {
                 }
             }
         }
+    }
+
+    /// Extracted from the nitro color-swatch grid. Each swatch cell is a large nested
+    /// HStack/if-else(AngularGradient)/modifier-chain expression; inlined inside the
+    /// LazyVGrid/ForEach it can exceed Swift's type-check budget (intermittent
+    /// "unable to type-check this expression"). Giving it its own function with an
+    /// explicit `some View` return cuts the type-check context. No behaviour change.
+    private func nitroColorSwatchLabel(preset: NitroColorPreset, swatch: Color, isSel: Bool) -> some View {
+        HStack(spacing: 5) {
+            if preset.isRainbow {
+                Circle()
+                    .fill(
+                        AngularGradient(
+                            colors: [.cyan, .purple, .pink, .orange, .yellow, .green, .cyan],
+                            center: .center
+                        )
+                    )
+                    .frame(width: 9, height: 9)
+            } else {
+                Circle()
+                    .fill(swatch)
+                    .frame(width: 9, height: 9)
+            }
+            Text(preset.shortLabel)
+                .font(.caption.weight(isSel ? .semibold : .medium))
+                .foregroundStyle(isSel ? .primary : .secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .padding(.horizontal, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(isSel ? swatch.opacity(0.18) : Color.secondary.opacity(0.08))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(isSel ? swatch.opacity(0.85) : Color.secondary.opacity(0.22), lineWidth: 1)
+        )
     }
 
     private var fpsHint: String {
